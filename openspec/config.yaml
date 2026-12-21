@@ -1,0 +1,23 @@
+schema: spec-driven
+
+context: |
+  项目：AwesomeDRG —— Deep Rock Galactic (DRG, Unreal Engine 4.27) Mod 开发仓库。
+  环境与协作：
+  - Windows 平台，Git + Git LFS 同步（远程仓库：https://github.com/scyq/AwesomeDRG.git）。
+  - 所有文档与 OpenSpec 制品默认使用简体中文撰写，UE 类名、资产路径、命令与代码标识符保留英文。
+  - 二进制 UE 资产（.uasset / .umap 等）不可直接文本编辑；方案中需明确区分 AI 可直接修改的代码/脚本/配置，以及必须在 Unreal Editor 4.27 中手动完成的步骤。
+  - DRG Mod 需关注 Mod 分类（Verified / Approved / Sandbox）以及单人/房主(Host)/客机(Client) 联机兼容性。
+
+rules:
+  proposal:
+    - 明确说明该 Mod 或变更的目标 DRG Mod 分类（Verified / Approved / Sandbox）与联机生效范围（仅本地 / 仅房主 / 房主与客机均需安装）。
+    - 明确列出 Non-Goals（本次不做什么），防止需求蔓延。
+  specs:
+    - 使用清晰、可验证的 GIVEN / WHEN / THEN 场景描述需求。
+    - 涉及游戏玩法或 UI 状态时，必须覆盖单人与联机（Host / Client）验收场景。
+  design:
+    - 清晰拆分「代码/脚本/配置改动」与「Unreal Editor 手动操作（蓝图、资产引用、DataTable、打包）」两部分。
+    - 说明涉及的 DRG 原始类/资产路径、依赖工具（如 FSD Template、UE4SS、FModel）以及新增大文件对 Git LFS 的影响。
+  tasks:
+    - 将任务拆分为小粒度、可独立验收的检查项。
+    - 每条任务前缀标注执行方式：`[Code]`（AI/脚本可直接完成）、`[UE4 Editor]`（需在虚幻编辑器内操作）或 `[Verify]`（打包与进游戏实测验收）。

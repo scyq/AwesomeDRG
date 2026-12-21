@@ -1,0 +1,101 @@
+# ============================================================
+# AwesomeDRG - Git Ignore
+# Deep Rock Galactic (Unreal Engine 4.27) Modding
+# ============================================================
+
+# ------------------------------------------------------------
+# Unreal Engine 4 generated & cache directories
+# ------------------------------------------------------------
+Binaries/
+DerivedDataCache/
+Intermediate/
+Saved/
+Build/Receipts/
+Cooked/
+StagedBuilds/
+LocalBuilds/
+.ue4dependencies
+
+# Visual Studio / Xcode / Rider project files (auto-generated from .uproject)
+.vs/
+.idea/
+.vsconfig
+*.VC.db
+*.VC.opendb
+*.opensdf
+*.opendb
+*.sdf
+*.sln
+*.suo
+*.xcodeproj
+*.xcworkspace
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
+*.DotSettings.user
+*.code-workspace
+
+# Compiled & debug artifacts
+*.pdb
+*.obj
+*.ilk
+*.exp
+*.pch
+*.idb
+*.ipdb
+*.iobj
+*.lib
+*.dll
+*.exe
+
+# ------------------------------------------------------------
+# DRG Modding - Packaged outputs, game dumps & tool caches
+# ------------------------------------------------------------
+# Packaged .pak files are build artifacts (publish to mod.io / GitHub Releases).
+# If you intentionally need to version a .pak (tracked via Git LFS), run:
+#   git add -f path/to/file.pak
+*.pak
+*.ucas
+*.utoc
+*.sig
+
+# Unpacked game files / FModel / UModel output
+/Exports/
+/Output/
+FModel/
+.FModel/
+**/AssetRegistry.bin
+
+# UE4SS logs
+UE4SS.log
+UE4SS_*.log
+
+# ------------------------------------------------------------
+# Editors & Tooling
+# ------------------------------------------------------------
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Python / Node helper scripts
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+
+# ------------------------------------------------------------
+# OS & Temporary files
+# ------------------------------------------------------------
+.DS_Store
+Thumbs.db
+ehthumbs.db
+[Dd]esktop.ini
+*.log
+*.dmp
+*.tmp
+*.bak
+*.orig
+*.swp
+*.swo
+*~
