@@ -92,11 +92,11 @@ if ($ueReg) {
         }
     }
 }
-foreach ($cand in @('D:\UE_4.27_DRG', 'C:\UE_4.27_DRG', 'D:\UE427_DRG', 'D:\UnrealEngine\UE_4.27')) {
+foreach ($cand in @((Join-Path (Split-Path -Parent $repoRoot) 'UE_4.27_DRG'), 'D:\UE_4.27_DRG', 'C:\UE_4.27_DRG')) {
     if (Test-Path (Join-Path $cand 'Engine\Binaries\Win64\UE4Editor.exe')) {
         $uePaths += $cand
     }
 }
-$uePaths = $uePaths | Select-Object -Unique
+$uePaths = $uePaths | ForEach-Object { ($_ -replace '/', '\').TrimEnd('\') } | Select-Object -Unique
 $hasUe = ($uePaths -and $uePaths.Count -gt 0)
 Write-Check 'Unreal Engine 4.27' $hasUe $(if ($hasUe) { $uePaths -join '; ' } else { '未安装（请按 docs/environment.md 下载 drg-s7 定制版 UE 4.27）' })
