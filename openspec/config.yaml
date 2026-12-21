@@ -4,6 +4,7 @@ context: |
   项目：AwesomeDRG —— Deep Rock Galactic (DRG, Unreal Engine 4.27) Mod 开发仓库。
   环境与协作：
   - Windows 平台，Git + Git LFS 同步（远程仓库：https://github.com/scyq/AwesomeDRG.git）。
+  - 本地 DRG 游戏目录（默认，支持 DRG_GAME_DIR 覆盖）：C:\Program Files (x86)\Steam\steamapps\common\Deep Rock Galactic（核心 pak：FSD\Content\Paks\FSD-WindowsNoEditor.pak；二进制目录：FSD\Binaries\Win64\；日志：FSD\Saved\Logs\）。
   - 所有文档与 OpenSpec 制品默认使用简体中文撰写，UE 类名、资产路径、命令与代码标识符保留英文。
   - 二进制 UE 资产（.uasset / .umap 等）不可直接文本编辑；方案中需明确区分 AI 可直接修改的代码/脚本/配置，以及必须在 Unreal Editor 4.27 中手动完成的步骤。
   - DRG Mod 需关注 Mod 分类（Verified / Approved / Sandbox）以及单人/房主(Host)/客机(Client) 联机兼容性。

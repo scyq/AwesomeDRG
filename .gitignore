@@ -62,6 +62,8 @@ LocalBuilds/
 # Unpacked game files / FModel / UModel output
 /Exports/
 /Output/
+/.toolchain/
+/.workspace/
 FModel/
 .FModel/
 **/AssetRegistry.bin

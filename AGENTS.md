@@ -66,6 +66,16 @@
 ## 5. 环境与协作习惯
 
 - **运行环境**：Windows 平台（默认终端为 Windows PowerShell 5.1）。编写终端命令或本地脚本时注意 PowerShell 5.1 语法兼容性（例如避免在 PowerShell 5.1 中使用 `&&` 链式语法）。
+- **本地 DRG 游戏路径约定**（脚本应优先读取环境变量 `DRG_GAME_DIR`，未设置时默认使用以下路径）：
+  - 游戏根目录：`C:\Program Files (x86)\Steam\steamapps\common\Deep Rock Galactic`
+  - 核心资产包：`...\FSD\Content\Paks\FSD-WindowsNoEditor.pak`
+  - 二进制目录（UE4SS 注入位置）：`...\FSD\Binaries\Win64\`
+  - 运行日志目录：`...\FSD\Saved\Logs\`
+  - 存档目录：`...\FSD\Saved\SaveGames\`（**严禁**任何自动化脚本修改或删除玩家原始存档）
+- **本地工具链与 Season 7 Modkit 路径**（位于 `.gitignore` 忽略目录，勿提交至 Git）：
+  - 独立工具：`.toolchain/FModel/`、`.toolchain/UAssetGUI/`、`.toolchain/repak/repak.exe`、`.toolchain/mintfixed/`
+  - Season 7 社区 Modkit：`.workspace/Community-Modkit/`（内含 `Automation/Headers.hpp`、`Automation/AssetSnapshot.txt`、`Automation/FSD-27284476.usmap`，AI 调研 DRG 类/字段/资产路径时优先检索这些真实文件，避免凭空猜测）
+  - 环境检测脚本：`scripts/check-env.ps1`，详细说明见 `docs/environment.md`
 - **语言规范**：交流、文档、OpenSpec 提案/设计/任务以及必要代码注释默认使用**简体中文**；UE 类名、文件路径、代码标识符与专有名词保留英文原文。
 - **提交信息风格**：推荐使用 Conventional Commits，例如：
   - `feat(mod-name): ...`
