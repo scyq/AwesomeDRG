@@ -49,11 +49,19 @@ if ($Profile) {
 } else {
     $modArgs = @("`"$modPak`"")
     if ($WithSandbox) {
-        $modArgs += @(
-            'https://mod.io/g/drg/m/mod-hub'
-            'https://mod.io/g/drg/m/drglib'
-            'https://mod.io/g/drg/m/sandbox-utilities'
-        )
+        $sandboxDir = Join-Path $repoRoot '.toolchain\sandbox-mods'
+        $localSandboxZips = Get-ChildItem $sandboxDir -Filter '*.zip' -File -ErrorAction SilentlyContinue | Sort-Object Name
+        if ($localSandboxZips -and $localSandboxZips.Count -gt 0) {
+            foreach ($z in $localSandboxZips) {
+                $modArgs += "`"$($z.FullName)`""
+            }
+        } else {
+            $modArgs += @(
+                'https://mod.io/g/drg/m/mod-hub'
+                'https://mod.io/g/drg/m/drglib'
+                'https://mod.io/g/drg/m/sandbox-utilities'
+            )
+        }
     }
     $argStr = "integrate -f `"$fsdPak`" -m " + ($modArgs -join ' ')
 }

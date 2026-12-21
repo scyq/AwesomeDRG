@@ -47,7 +47,7 @@ function Show-Help {
     Write-Host '  editor                        打开 Season 7 UE 4.27 Modkit 编辑器'
     Write-Host '  build <ModName> [-Full]       Cook 并打包 .pak 到 Output/<ModName>/'
     Write-Host '  test <ModName> [-WithSandbox] 一键构建 -> mintfixed 注入 -> 启动游戏测试'
-    Write-Host '  sandbox                       打开 mintfixed 并复制 Sandbox Utilities 依赖地址'
+    Write-Host '  sandbox [-NoLaunch]           一键注入 Sandbox Utilities 沙盒三件套（默认拉起游戏）'
     Write-Host '  mint | fmodel | uasset        快速打开对应图形化工具'
     Write-Host '  logs                          实时监听 DRG 运行日志 (FSD.log)'
     Write-Host '  clean-game                    移除 mintfixed 注入的 mods_P.pak 恢复纯净原版'
@@ -111,20 +111,35 @@ switch ($Command.ToLowerInvariant()) {
     }
     'sandbox' {
         $mintExe = Join-Path $repoRoot '.toolchain\mintfixed\mintfixed_2.1.1-windows-x86_64.exe'
-        $urlsFile = Join-Path $scriptsDir 'sandbox-mods.txt'
-        $urls = Get-Content $urlsFile -ErrorAction SilentlyContinue
-        Write-Host '=== Sandbox Utilities 沙盒测试三件套 ===' -ForegroundColor Cyan
-        $urls | ForEach-Object { Write-Host "  $_" -ForegroundColor White }
-        Write-Host ''
-        Write-Host '首次使用步骤（仅需配置一次，后续可一键 .\drg.ps1 test <ModName> -WithSandbox）：' -ForegroundColor Yellow
-        Write-Host '  1) 在打开的 mintfixed 中配置 mod.io Personal Access Token (https://mod.io/me/access)'
-        Write-Host '  2) 粘贴上方 3 个链接（已尝试复制到剪贴板）并点击 Apply / Integrate'
-        Write-Host '  3) 进游戏按 H 打开 Mod Hub -> Sandbox Utilities（使用独立 Sandbox 存档）'
-        try {
-            ($urls -join "`r`n") | Set-Clipboard
-            Write-Host '[OK] 已将 3 个 mod.io 链接复制到剪贴板！' -ForegroundColor Green
-        } catch {}
-        Start-Process -FilePath $mintExe
+        $fsdPak = Join-Path $drgDir 'FSD\Content\Paks\FSD-WindowsNoEditor.pak'
+        $sandboxDir = Join-Path $repoRoot '.toolchain\sandbox-mods'
+        $localSandboxZips = Get-ChildItem $sandboxDir -Filter '*.zip' -File -ErrorAction SilentlyContinue | Sort-Object Name
+        if ($localSandboxZips -and $localSandboxZips.Count -gt 0) {
+            Write-Host '=== 正在注入本地缓存的 Sandbox Utilities 沙盒套件 ===' -ForegroundColor Cyan
+            $localSandboxZips | ForEach-Object { Write-Host "  + $($_.Name)" -ForegroundColor DarkCyan }
+            $modArgs = ($localSandboxZips | ForEach-Object { "`"$($_.FullName)`"" }) -join ' '
+            $argStr = "integrate -f `"$fsdPak`" -m $modArgs"
+            $outLog = Join-Path $repoRoot '.toolchain\mintfixed\_last_stdout.txt'
+            $errLog = Join-Path $repoRoot '.toolchain\mintfixed\_last_stderr.txt'
+            $proc = Start-Process -FilePath $mintExe -ArgumentList $argStr -Wait -PassThru -NoNewWindow -RedirectStandardOutput $outLog -RedirectStandardError $errLog
+            $errText = Get-Content $errLog -Raw -ErrorAction SilentlyContinue
+            Remove-Item $outLog, $errLog -ErrorAction SilentlyContinue
+            if ($proc.ExitCode -ne 0) {
+                if ($errText) { Write-Host $errText -ForegroundColor Red }
+                throw "mintfixed 注入失败（ExitCode=$($proc.ExitCode)）"
+            }
+            Write-Host '[OK] Sandbox Utilities 套件已注入游戏！进游戏后请使用 Sandbox 存档并按 H 打开 Mod Hub。' -ForegroundColor Green
+            if (-not $NoLaunch) {
+                Start-Process 'steam://rungameid/548430'
+            }
+        } else {
+            $urlsFile = Join-Path $scriptsDir 'sandbox-mods.txt'
+            $urls = Get-Content $urlsFile -ErrorAction SilentlyContinue
+            Write-Host '未检测到本地 .toolchain\sandbox-mods\*.zip，已打开 mintfixed 并复制 mod.io 链接：' -ForegroundColor Yellow
+            $urls | ForEach-Object { Write-Host "  $_" -ForegroundColor White }
+            try { ($urls -join "`r`n") | Set-Clipboard } catch {}
+            Start-Process -FilePath $mintExe
+        }
     }
     'mint' {
         Start-Process -FilePath (Join-Path $repoRoot '.toolchain\mintfixed\mintfixed_2.1.1-windows-x86_64.exe')
@@ -145,12 +160,23 @@ switch ($Command.ToLowerInvariant()) {
         Get-Content -Path $logFile -Tail 50 -Wait
     }
     'clean-game' {
-        $modsPak = Join-Path $drgDir 'FSD\Content\Paks\mods_P.pak'
-        if (Test-Path $modsPak) {
-            Remove-Item -Force $modsPak
-            Write-Host "[OK] 已移除注入包: $modsPak（游戏已恢复纯净状态，存档未触动）" -ForegroundColor Green
+        $removed = @()
+        $targets = @(
+            (Join-Path $drgDir 'FSD\Content\Paks\mods_P.pak')
+            (Join-Path $drgDir 'FSD\Binaries\Win64\x3daudio1_7.dll')
+            (Join-Path $drgDir 'FSD\Binaries\Win64\mintfixed-bpcrash')
+        )
+        foreach ($t in $targets) {
+            if (Test-Path $t) {
+                Remove-Item -Recurse -Force $t
+                $removed += $t
+            }
+        }
+        if ($removed.Count -gt 0) {
+            Write-Host '[OK] 已移除以下 mintfixed 注入文件（游戏已恢复纯净原版，存档未触动）：' -ForegroundColor Green
+            $removed | ForEach-Object { Write-Host "  - $_" }
         } else {
-            Write-Host '[OK] 游戏 Paks 目录当前已为纯净状态（未发现 mods_P.pak）。' -ForegroundColor Green
+            Write-Host '[OK] 游戏目录当前已为纯净原版状态。' -ForegroundColor Green
         }
     }
     default {

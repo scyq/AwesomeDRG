@@ -43,16 +43,13 @@
 
 ---
 
-## 3. Sandbox Utilities 首次配置（一次性，约 30 秒）
+## 3. Sandbox Utilities 沙盒测试套件（已预装离线缓存）
 
-`Sandbox Utilities`（一键刷怪、无敌、无限弹药、切洞穴）依赖 `Mod Hub` 与 `DRGLib`，均托管在 `mod.io`。由于 `mod.io` 下载接口要求个人访问令牌（Personal Access Token），只需在 `mintfixed` 界面配置一次：
+`Sandbox Utilities`（一键刷怪、无敌、无限弹药、切洞穴）及其全部依赖（`Mod Hub`、`DRGLib` 等）的官方 `.zip` 包已缓存至 `.toolchain\sandbox-mods\`（已加入 `.gitignore`，离线可用、无需每次联网拉取）：
 
-1. 运行 `.\drg.ps1 sandbox`（会自动打开 `mintfixed`，并把以下 3 个链接复制到剪贴板）：
-   - `https://mod.io/g/drg/m/mod-hub`
-   - `https://mod.io/g/drg/m/drglib`
-   - `https://mod.io/g/drg/m/sandbox-utilities`
-2. 浏览器访问 `https://mod.io/me/access` 登录并生成一个免费的 **OAuth / Personal Access Token**，粘贴到 `mintfixed` 设置中保存。
-3. 在 `mintfixed` 中粘贴上述 3 个 Mod 链接并点击 **Apply / Integrate**（或之后直接用命令行 `.\drg.ps1 test <ModName> -WithSandbox` 一键附带它们）。
-4. 进游戏选择**独立 Sandbox 测试存档**，按 **`H`** 打开 Mod Hub → **Sandbox Utilities** 即可使用。
+- **单独启用沙盒套件测试**：`.\drg.ps1 sandbox`（加 `-NoLaunch` 仅注入不启动游戏）
+- **自研 Mod + 沙盒套件联合测试**：`.\drg.ps1 test <ModName> -WithSandbox`
+- **恢复纯净原版**：`.\drg.ps1 clean-game`（仅删除 `mods_P.pak`，绝不触动存档）
+- 进游戏选择**独立 Sandbox 测试存档**，按 **`H`** 打开 Mod Hub → **Sandbox Utilities** 即可使用。
 
-> **离线测本地自研 Mod 不需要任何 mod.io 令牌**：直接跑 `.\drg.ps1 test <ModName>` 即可 100% 离线打包并注入。
+> 如需在 `mintfixed` 图形界面中直接在线订阅/更新 `mod.io` 链接，需在 `https://mod.io/me/access` 页面下方的 **OAuth 2** 区域生成 Personal Access Token 填入 `mintfixed`。
