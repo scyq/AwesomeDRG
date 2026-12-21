@@ -28,6 +28,20 @@ Rock and Stone!
 openspec init --tools "antigravity,claude,codex,gemini,cursor"
 ```
 
+## 日常快捷指令（`drg.ps1`）
+
+```powershell
+.\drg.ps1 help                     # 查看全部快捷指令
+.\drg.ps1 check                    # 检查 13 项本地开发环境
+.\drg.ps1 new <ModName>            # 新建 Mod 并挂载到 FSD Modkit 工程
+.\drg.ps1 editor                   # 打开 UE 4.27 Season 7 Modkit
+.\drg.ps1 test Playground          # 一键 Cook -> 打包 .pak -> mintfixed 注入 -> 启动游戏
+.\drg.ps1 sandbox                  # 配置并打开 Sandbox Utilities 沙盒测试三件套
+.\drg.ps1 logs                     # 实时查看游戏运行日志
+```
+
+详细环境说明见 [docs/environment.md](./docs/environment.md)，数据驱动配表与日常迭代流程见 [docs/workflow.md](./docs/workflow.md)。
+
 ## Git & Git LFS 说明
 
 本仓库已启用 **Git LFS**，[`.gitattributes`](./.gitattributes) 中预配置了常见 UE4 与 Mod 二进制资源类型（`.uasset`、`.umap`、纹理、3D 模型、音频、视频、字体、压缩包等）。
