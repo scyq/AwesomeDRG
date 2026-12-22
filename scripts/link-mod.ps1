@@ -65,3 +65,4 @@ if ($All) {
     Write-Host '用法: .\scripts\link-mod.ps1 -ModName <ModName>  或  .\scripts\link-mod.ps1 -All' -ForegroundColor Yellow
     exit 1
 }
+exit 0

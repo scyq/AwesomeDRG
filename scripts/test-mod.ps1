@@ -31,8 +31,9 @@ if (-not (Test-Path $mintExe)) { throw "未找到 mintfixed: $mintExe" }
 if (-not $SkipBuild) {
     $buildParams = @{ ModName = $ModName }
     if ($Full) { $buildParams['Full'] = $true }
+    $global:LASTEXITCODE = 0
     & (Join-Path $PSScriptRoot 'build-mod.ps1') @buildParams
-    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    if (-not $? -or ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0)) { exit 1 }
 }
 
 if (-not (Test-Path $modPak)) {

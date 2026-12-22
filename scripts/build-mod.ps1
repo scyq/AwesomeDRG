@@ -38,8 +38,9 @@ if (-not (Test-Path $ueCmd)) { throw "未找到 UE4Editor-Cmd.exe: $ueCmd" }
 if (-not (Test-Path $uproject)) { throw "未找到 FSD.uproject: $uproject" }
 
 # 1. 确保 Junction 挂载就绪
+$global:LASTEXITCODE = 0
 & (Join-Path $PSScriptRoot 'link-mod.ps1') -ModName $ModName
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+if (-not $? -or ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0)) { exit 1 }
 
 $assets = Get-ChildItem $modContentSrc -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in @('.uasset', '.umap') }
 if (-not $assets -or $assets.Count -eq 0) {
@@ -118,3 +119,4 @@ if (Test-Path $repak) {
     Write-Host '--- .pak 内容清单 ---' -ForegroundColor DarkCyan
     & $repak list $pakPath
 }
+exit 0
