@@ -1,0 +1,19 @@
+{
+	"FileVersion": 3,
+	"Version": 1,
+	"VersionName": "1.0",
+	"FriendlyName": "AwesomeBPGen",
+	"Description": "Editor-only Blueprint, UserDefinedStruct, and DataTable generator for AwesomeDRG AI-driven workflows.",
+	"Category": "Editor",
+	"EnabledByDefault": true,
+	"CanContainContent": false,
+	"IsBetaVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "AwesomeBPGen",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	]
+}

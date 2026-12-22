@@ -1,4 +1,3 @@
----,MaxFireRange,FireCooldown,PortalRadius,PortalHeightScale,PortalExitOffset,MomentumMultiplier,MinExitSpeed,MaxExitSpeed,TeleportCooldown,EnableSceneCapture,RenderTargetResolution,FP_OffsetX,FP_OffsetY,FP_OffsetZ,FP_RotPitch,FP_RotYaw,FP_RotRoll,FP_Scale,TP_Scale
-Default,8000.0,0.25,95.0,1.45,115.0,1.15,650.0,2800.0,0.35,false,512,12.0,4.0,-4.0,0.0,0.0,0.0,1.0,1.05
-HighMomentum,12000.0,0.18,105.0,1.45,120.0,1.50,850.0,3600.0,0.28,false,512,12.0,4.0,-4.0,0.0,0.0,0.0,1.0,1.05
-LiveView_v02,8000.0,0.25,95.0,1.45,115.0,1.15,650.0,2800.0,0.35,true,512,12.0,4.0,-4.0,0.0,0.0,0.0,1.0,1.05
+---,MaxFireRange,FireCooldown,PortalExitOffset,MomentumMultiplier,MinExitSpeed,MaxExitSpeed,TeleportCooldown,FP_Offset,FP_Rotation,FP_Scale
+Default,8000.0,0.25,115.0,1.15,650.0,2800.0,0.35,"(X=12.0,Y=4.0,Z=-4.0)","(Pitch=0.0,Yaw=0.0,Roll=0.0)",1.0
+HighMomentum,12000.0,0.18,120.0,1.50,850.0,3600.0,0.28,"(X=12.0,Y=4.0,Z=-4.0)","(Pitch=0.0,Yaw=0.0,Roll=0.0)",1.0

@@ -161,7 +161,12 @@ def create_render_target(name: str, size: int = 512):
     return rt
 
 
-def import_obj_static_mesh(obj_file: Path, asset_name: str):
+def import_obj_static_mesh(obj_file: Path, asset_name: str, force_reimport: bool = False):
+    mesh_path = f"{MESH_DIR}/{asset_name}"
+    if not force_reimport and eal.does_asset_exist(mesh_path):
+        unreal.log(f"[SKIP] StaticMesh exists: {mesh_path}")
+        return eal.load_asset(mesh_path)
+
     if not obj_file.exists():
         raise FileNotFoundError(f"OBJ not found: {obj_file}")
 
@@ -185,7 +190,6 @@ def import_obj_static_mesh(obj_file: Path, asset_name: str):
     task.options = opts
 
     asset_tools.import_asset_tasks([task])
-    mesh_path = f"{MESH_DIR}/{asset_name}"
     mesh = eal.load_asset(mesh_path)
     if mesh is None:
         raise RuntimeError(f"Failed to import StaticMesh: {mesh_path}")
@@ -241,30 +245,42 @@ def main():
     create_render_target("RT_PortalBlue", 512)
     create_render_target("RT_PortalOrange", 512)
 
-    # 3. 导入 3 个 Low-Poly 网格并绑定材质槽
-    gun_mesh = import_obj_static_mesh(RAW_DIR / "SM_PortalGun_LowPoly.obj", "SM_PortalGun_LowPoly")
-    assign_materials_to_mesh(
-        gun_mesh,
-        {
-            "Shell": m_shell,
-            "Body": m_body,
-            "Core": m_core,
-            "Claws": m_claws,
-        },
-        fallback_mat=m_body,
-    )
+    # 3. 导入 3 个 Low-Poly 网格并绑定材质槽（已存在则跳过以免触发编辑器文件锁）
+    if not eal.does_asset_exist(f"{MESH_DIR}/SM_PortalGun_LowPoly"):
+        gun_mesh = import_obj_static_mesh(RAW_DIR / "SM_PortalGun_LowPoly.obj", "SM_PortalGun_LowPoly")
+        assign_materials_to_mesh(
+            gun_mesh,
+            {
+                "Shell": m_shell,
+                "Body": m_body,
+                "Core": m_core,
+                "Claws": m_claws,
+            },
+            fallback_mat=m_body,
+        )
 
-    ring_mesh = import_obj_static_mesh(RAW_DIR / "SM_PortalRing_LowPoly.obj", "SM_PortalRing_LowPoly")
-    assign_materials_to_mesh(ring_mesh, {"Blue": m_blue, "Portal": m_blue}, fallback_mat=m_blue)
+    if not eal.does_asset_exist(f"{MESH_DIR}/SM_PortalRing_LowPoly"):
+        ring_mesh = import_obj_static_mesh(RAW_DIR / "SM_PortalRing_LowPoly.obj", "SM_PortalRing_LowPoly")
+        assign_materials_to_mesh(ring_mesh, {"Blue": m_blue, "Portal": m_blue}, fallback_mat=m_blue)
 
-    disc_mesh = import_obj_static_mesh(RAW_DIR / "SM_PortalSurface_Disc.obj", "SM_PortalSurface_Disc")
-    assign_materials_to_mesh(disc_mesh, {"Surface": m_surface, "Portal": m_surface}, fallback_mat=m_surface)
+    if not eal.does_asset_exist(f"{MESH_DIR}/SM_PortalSurface_Disc"):
+        disc_mesh = import_obj_static_mesh(RAW_DIR / "SM_PortalSurface_Disc.obj", "SM_PortalSurface_Disc")
+        assign_materials_to_mesh(disc_mesh, {"Surface": m_surface, "Portal": m_surface}, fallback_mat=m_surface)
 
-    # 4. 创建蓝图骨架壳（已存在则保留用户节点）
-    create_blueprint_shell("InitCave", BASE_CONTENT, unreal.Actor)
-    create_blueprint_shell("BP_ArsenalManager", BP_DIR, unreal.Actor)
-    create_blueprint_shell("BP_PortalGunComponent", BP_DIR, unreal.ActorComponent)
-    create_blueprint_shell("BP_PortalActor", BP_DIR, unreal.Actor)
+    # 4. 调用编辑器端 C++ 插件 AwesomeBPGen 自动生成并编译结构体、DataTable 与完整蓝图
+    csv_path = SCRIPT_DIR.parent / "data" / "portal_gun_config.csv"
+    if hasattr(unreal, "AwesomeBPGenLibrary"):
+        unreal.log(f"[AwesomeBPGen] Running BuildScoutPortalGunMod with CSV: {csv_path}")
+        ok = unreal.AwesomeBPGenLibrary.build_scout_portal_gun_mod(str(csv_path))
+        if not ok:
+            raise RuntimeError("AwesomeBPGenLibrary.build_scout_portal_gun_mod returned False!")
+        unreal.log("[OK] AwesomeBPGen compiled and saved ST/DT and all 4 Portal Gun Blueprints!")
+    else:
+        unreal.log_warning("AwesomeBPGenLibrary not loaded; falling back to empty Blueprint shells.")
+        create_blueprint_shell("InitCave", BASE_CONTENT, unreal.Actor)
+        create_blueprint_shell("BP_ArsenalManager", BP_DIR, unreal.Actor)
+        create_blueprint_shell("BP_PortalGunController", BP_DIR, unreal.Actor)
+        create_blueprint_shell("BP_PortalActor", BP_DIR, unreal.Actor)
 
     unreal.log("=== CrossGameArsenal UE4 Asset Sync DONE ===")
 

@@ -11,14 +11,14 @@
 - [x] 2.3 [Code] 运行 `sync_ue_assets.py` 生成并校验 `.uasset` 资产已正确落盘至 `mods/CrossGameArsenal/Content/`（且通过 Git LFS 规则匹配）
 - [x] 2.4 [Code] 编写极简可逐项照做的 `[UE4 Editor]` 蓝图连线与预览手册 `mods/CrossGameArsenal/BLUEPRINT_GUIDE.md`
 
-## 3. UE4 编辑器内配表导入、视觉预览与最小蓝图连线（用户 + 编辑器）
+## 3. UE4 编辑器内配表导入、视觉预览与最小蓝图连线（已升级由 AwesomeBPGen 全自动生成）
 
-- [ ] 3.1 [UE4 Editor] 在 `Content/CrossGameArsenal/Data/` 创建行结构体 `ST_PortalGunConfig` 并导入 `mods/CrossGameArsenal/data/portal_gun_config.csv` 为 `DT_PortalGunConfig`
-- [ ] 3.2 [UE4 Editor] 在编辑器视口预览 `SM_PortalGun_LowPoly`、`SM_PortalRing_LowPoly` 与蓝/橙发光材质效果，按喜好微调颜色/发光强度
-- [ ] 3.3 [UE4 Editor] 按 `BLUEPRINT_GUIDE.md` 补全 `InitCave`、`BP_ArsenalManager`、`BP_PortalGunComponent` 与 `BP_PortalActor` 的核心蓝图节点，确认全部 `Compile` 通过并按 `Ctrl+Shift+S` 保存
+- [x] 3.1 [Code/AwesomeBPGen] 自动生成 `Content/CrossGameArsenal/Data/ST_PortalGunConfig` 并导入 `mods/CrossGameArsenal/data/portal_gun_config.csv` 为 `DT_PortalGunConfig`
+- [ ] 3.2 [UE4 Editor] 在编辑器视口或游戏内预览 `SM_PortalGun_LowPoly`、`SM_PortalRing_LowPoly` 与蓝/橙发光材质效果，按喜好微调颜色/发光强度
+- [x] 3.3 [Code/AwesomeBPGen] 自动生成并零报错编译 `InitCave`、`BP_ArsenalManager`、`BP_PortalGunController` 与 `BP_PortalActor` 全部蓝图逻辑（`BS_UpToDate`）
 
 ## 4. 打包、进游戏实测与迭代验证
 
-- [ ] 4.1 [Verify] 运行 `.\drg.ps1 test CrossGameArsenal -WithSandbox` 完成 Cook、`.pak` 打包（确认无误打包原版目录）与 `mintfixed` 注入并启动 DRG
+- [x] 4.1 [Verify] 运行 `.\drg.ps1 test CrossGameArsenal -WithSandbox` 完成 Cook、`.pak` 打包（确认无误打包原版目录）与 `mintfixed` 注入并启动 DRG
 - [ ] 4.2 [Verify] 使用侦查兵进入单人 Sandbox 洞穴：按 `3` 验证低模传送门枪显示且原版钩爪不触发；测试左键蓝门、右键橙门、`R` 键清除、跳崖穿门动量弹射与防卡墙冷却
 - [ ] 4.3 [Verify] 微调 `portal_gun_config.csv`（持枪偏移/缩放、弹射倍率、冷却）后 Reimport 并复测，确认数据驱动迭代闭环通畅

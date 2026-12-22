@@ -9,10 +9,10 @@
 ## 第 1 步：创建配表结构体并导入 `portal_gun_config.csv`（约 2 分钟，以后改表只需点 Reimport）
 
 1. 在 Content Browser 进入 `Content/CrossGameArsenal/Data/`，右键 → **Blueprints → Structure**，命名为 `ST_PortalGunConfig`。
-2. 打开 `ST_PortalGunConfig`，点击 **New Variable** 依次添加以下 19 个字段（字段名必须与 CSV 表头完全一致）：
-   - **Float（17 个）**：`MaxFireRange`、`FireCooldown`、`PortalRadius`、`PortalHeightScale`、`PortalExitOffset`、`MomentumMultiplier`、`MinExitSpeed`、`MaxExitSpeed`、`TeleportCooldown`、`FP_OffsetX`、`FP_OffsetY`、`FP_OffsetZ`、`FP_RotPitch`、`FP_RotYaw`、`FP_RotRoll`、`FP_Scale`、`TP_Scale`
-   - **Boolean（1 个）**：`EnableSceneCapture`
-   - **Integer（1 个）**：`RenderTargetResolution`
+2. 打开 `ST_PortalGunConfig`，点击 **New Variable** 依次添加以下 **10 个字段**（字段名必须与 CSV 表头完全一致）：
+   - **Float（8 个）**：`MaxFireRange`、`FireCooldown`、`PortalExitOffset`、`MomentumMultiplier`、`MinExitSpeed`、`MaxExitSpeed`、`TeleportCooldown`、`FP_Scale`
+   - **Vector（1 个）**：`FP_Offset`
+   - **Rotator（1 个）**：`FP_Rotation`
 3. 保存 `ST_PortalGunConfig`。
 4. 将硬盘上的 `mods\CrossGameArsenal\data\portal_gun_config.csv` 直接拖进 Content Browser 的 `Content/CrossGameArsenal/Data/` 目录：
    - 弹窗中选择 **Import As: DataTable**，**Choose DataTable Row Type: `ST_PortalGunConfig`** → 点击 **Apply**，命名为 `DT_PortalGunConfig` 并保存。
