@@ -38,6 +38,7 @@ LocalBuilds/
 # Compiled & debug artifacts
 *.pdb
 *.obj
+!**/raw/*.obj
 *.ilk
 *.exp
 *.pch

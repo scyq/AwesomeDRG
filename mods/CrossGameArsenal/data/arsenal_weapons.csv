@@ -1,0 +1,5 @@
+---,ClassId,WeaponId,DisplayName,TargetSlot,Enabled,Phase,ConfigRowName,Notes
+Scout_PortalGun,Scout,PortalGun,"Portal Gun (传送门枪)",TraversalTool,true,1,Default,"替代侦查兵 3 号钩爪槽位：左键蓝门/右键橙门/R清除，带穿门动量守恒"
+Engineer_GravityGun,Engineer,GravityGun,"Gravity Gun (重力枪)",ClassTool,false,2,Default,"Phase 2 规划：隔空吸取重物与小型虫子高速发射"
+Gunner_BFG9000,Gunner,BFG9000,"BFG 9000",PrimaryWeapon,false,3,Default,"Phase 3 规划：缓行巨型等离子球 + 自动闪电链清屏"
+Driller_PlasmaCutter,Driller,PlasmaCutter,"Plasma Cutter (等离子切割枪)",SecondaryWeapon,false,4,Default,"Phase 4 规划：横竖光束切换精准破甲与地形切割"

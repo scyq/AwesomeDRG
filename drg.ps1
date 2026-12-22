@@ -46,6 +46,7 @@ function Show-Help {
     Write-Host '  link <ModName> | -All         将仓库 mods/ 目录联接挂入 Community-Modkit'
     Write-Host '  editor                        打开 Season 7 UE 4.27 Modkit 编辑器'
     Write-Host '  build <ModName> [-Full]       Cook 并打包 .pak 到 Output/<ModName>/'
+    Write-Host '  py <ScriptPath>               无头运行 UE4 Editor Python 资产同步脚本'
     Write-Host '  test <ModName> [-WithSandbox] 一键构建 -> mintfixed 注入 -> 启动游戏测试'
     Write-Host '  sandbox [-NoLaunch]           一键注入 Sandbox Utilities 沙盒三件套（默认拉起游戏）'
     Write-Host '  mint | fmodel | uasset        快速打开对应图形化工具'
@@ -91,6 +92,10 @@ switch ($Command.ToLowerInvariant()) {
         if (-not (Test-Path $ueEditor)) { throw "未找到 UE4Editor.exe: $ueEditor" }
         Start-Process -FilePath $ueEditor -ArgumentList "`"$uproject`""
         Write-Host "已启动 UE 4.27 Modkit 编辑器: $uproject" -ForegroundColor Green
+    }
+    'py' {
+        if (-not $Target) { Write-Host '请指定 Python 脚本路径，例如: .\drg.ps1 py mods\CrossGameArsenal\scripts\sync_ue_assets.py' -ForegroundColor Yellow; exit 1 }
+        & (Join-Path $scriptsDir 'run-ue-python.ps1') -Script $Target
     }
     'build' {
         if (-not $Target) { Write-Host '请指定 Mod 名称，例如: .\drg.ps1 build Playground' -ForegroundColor Yellow; exit 1 }
