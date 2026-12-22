@@ -130,6 +130,7 @@ DRG 官方 `.pak` Mod 机制不允许携带运行时 C++ DLL，所有运行逻�
 | `mintfixed integrate` 传入 `mod.io` URL 报错 `not a terminal` | `mintfixed` 在线拉取 mod.io 需交互式 OAuth2 JWT | 用 mod.io API Key 下载离线 `.zip` 到 gitignored `.toolchain/sandbox-mods/`，再让 `mintfixed` 走本地路径离线集成 |
 | `Mod Hub` 左侧边栏没列出自研 Mod | 左侧栏只显示显式注册了 Mod Hub UI 面板的 Mod | 原生 `InitCave` 蓝图 Mod 属于无 UI 直接加载，按 `ESC -> Modding` 或进任务直接验效即可 |
 | 运行 `sync_ue_assets.py` / `AwesomeBPGen` 时报文件写入失败 | `UE4Editor.exe` 正打开占用同一 `.uasset` | 执行自动化生成前先关闭 `UE4Editor.exe`；同样，执行 `mintfixed` 注入前先关闭 `FSD-Win64-Shipping.exe` |
+| UE Python 自动建的材质进游戏变成灰白棋盘格（`WorldGridMaterial`） | `MaterialEditingLibrary.connect_material_expressions` 引脚名写错只静默返回 `False`（如 `Saturate` 输入引脚为空串 `""` 而非 `"Input"`），或 `TextureSampleParameter2D` 未绑定默认贴图导致 SM5 编译失败 | 封装 `must_connect` 强断言每条连线返回 `True`；为 `TextureSampleParameter2D` 绑定有效默认 `RenderTarget` 与匹配 `SamplerType`；Cook 后检查日志绝无 `Failed to compile Material` |
 
 ---
 
