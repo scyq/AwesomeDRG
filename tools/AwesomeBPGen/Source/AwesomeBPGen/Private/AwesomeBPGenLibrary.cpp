@@ -1,7 +1,9 @@
 #include "AwesomeBPGenLibrary.h"
 
 #include "AssetRegistryModule.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Components/BoxComponent.h"
+#include "Components/SceneCaptureComponent2D.h"
 #include "Components/SceneComponent.h"
 #include "Components/SkeletalMeshComponent.h"
 #include "Components/StaticMeshComponent.h"
@@ -12,6 +14,7 @@
 #include "Engine/SCS_Node.h"
 #include "Engine/SimpleConstructionScript.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/TextureRenderTarget2D.h"
 #include "Engine/UserDefinedStruct.h"
 #include "GameFramework/Actor.h"
 #include "GameFramework/Character.h"
@@ -47,6 +50,8 @@
 #include "Materials/MaterialInterface.h"
 #include "Misc/FileHelper.h"
 #include "Misc/PackageName.h"
+#include "Particles/ParticleSystem.h"
+#include "Sound/SoundBase.h"
 #include "UObject/SavePackage.h"
 #include "UserDefinedStructure/UserDefinedStructEditorData.h"
 
@@ -175,28 +180,24 @@ UBlueprint* CreateCleanBlueprint(const FString& PackagePath, const FString& Asse
 	return BP;
 }
 
-/** 创建并保存 ST_PortalGunConfig 结构体。 */
+/** 创建或就地增量更新 ST_PortalGunConfig 结构体（保留已有字段 GUID，防止引用它的蓝图产生断连警告）。 */
 UUserDefinedStruct* BuildPortalGunStruct(const FString& PackagePath, const FString& AssetName)
 {
 	UPackage* Pkg = CreatePackage(*PackagePath);
 	Pkg->FullyLoad();
 
-	if (UObject* Existing = StaticFindObjectFast(UObject::StaticClass(), Pkg, FName(*AssetName)))
-	{
-		Existing->ClearFlags(RF_Public | RF_Standalone);
-		Existing->Rename(nullptr, GetTransientPackage(), REN_DontCreateRedirectors | REN_ForceNoResetLoaders);
-	}
-
-	UUserDefinedStruct* Struct = FStructureEditorUtils::CreateUserDefinedStruct(Pkg, FName(*AssetName), RF_Public | RF_Standalone);
-	if (!Struct)
-	{
-		UE_LOG(LogAwesomeBPGen, Error, TEXT("Failed to create UserDefinedStruct %s"), *PackagePath);
-		return nullptr;
-	}
-
-	// 先记录 UE 自动生成的默认 MemberVar_0，等新字段添加完毕后再删除（UE 禁止 0 字段结构体）
+	UUserDefinedStruct* Struct = Cast<UUserDefinedStruct>(StaticFindObjectFast(UUserDefinedStruct::StaticClass(), Pkg, FName(*AssetName)));
+	const bool bIsNewStruct = (Struct == nullptr);
 	TArray<FGuid> InitialGuids;
+
+	if (bIsNewStruct)
 	{
+		Struct = FStructureEditorUtils::CreateUserDefinedStruct(Pkg, FName(*AssetName), RF_Public | RF_Standalone);
+		if (!Struct)
+		{
+			UE_LOG(LogAwesomeBPGen, Error, TEXT("Failed to create UserDefinedStruct %s"), *PackagePath);
+			return nullptr;
+		}
 		TArray<FStructVariableDescription>& Descs = FStructureEditorUtils::GetVarDesc(Struct);
 		for (const FStructVariableDescription& D : Descs)
 		{
@@ -212,29 +213,52 @@ UUserDefinedStruct* BuildPortalGunStruct(const FString& PackagePath, const FStri
 	};
 
 	const TArray<FFieldSpec> Fields = {
-		{TEXT("MaxFireRange"),       PinFloat(),   TEXT("8000.0")},
-		{TEXT("FireCooldown"),       PinFloat(),   TEXT("0.25")},
-		{TEXT("PortalExitOffset"),   PinFloat(),   TEXT("115.0")},
-		{TEXT("MomentumMultiplier"), PinFloat(),   TEXT("1.15")},
-		{TEXT("MinExitSpeed"),       PinFloat(),   TEXT("650.0")},
-		{TEXT("MaxExitSpeed"),       PinFloat(),   TEXT("2800.0")},
-		{TEXT("TeleportCooldown"),   PinFloat(),   TEXT("0.35")},
-		{TEXT("FP_Offset"),          PinVector(),  TEXT("12.0,4.0,-4.0")},
-		{TEXT("FP_Rotation"),        PinRotator(), TEXT("0.0,0.0,0.0")},
-		{TEXT("FP_Scale"),           PinFloat(),   TEXT("1.0")},
+		{TEXT("MaxFireRange"),         PinFloat(),   TEXT("10000.0")},
+		{TEXT("FireCooldown"),         PinFloat(),   TEXT("0.25")},
+		{TEXT("PortalExitOffset"),     PinFloat(),   TEXT("135.0")},
+		{TEXT("MomentumMultiplier"),   PinFloat(),   TEXT("1.15")},
+		{TEXT("MinExitSpeed"),         PinFloat(),   TEXT("650.0")},
+		{TEXT("MaxExitSpeed"),         PinFloat(),   TEXT("2800.0")},
+		{TEXT("TeleportCooldown"),     PinFloat(),   TEXT("0.60")},
+		{TEXT("FallImmunityDuration"), PinFloat(),   TEXT("4.0")},
+		{TEXT("PortalScale"),          PinFloat(),   TEXT("1.75")},
+		{TEXT("EnableSceneCapture"),   PinBool(),    TEXT("true")},
+		{TEXT("FP_Offset"),            PinVector(),  TEXT("0.0,-2.0,7.0")},
+		{TEXT("FP_Rotation"),          PinRotator(), TEXT("0.0,90.0,0.0")},
+		{TEXT("FP_Scale"),             PinFloat(),   TEXT("0.85")},
 	};
 
 	for (const FFieldSpec& F : Fields)
 	{
-		if (!FStructureEditorUtils::AddVariable(Struct, F.Type))
+		FGuid ExistingGuid;
 		{
-			UE_LOG(LogAwesomeBPGen, Error, TEXT("Failed to add struct field %s"), F.Name);
-			return nullptr;
+			const TArray<FStructVariableDescription>& Descs = FStructureEditorUtils::GetVarDesc(Struct);
+			for (const FStructVariableDescription& D : Descs)
+			{
+				if (D.FriendlyName.Equals(F.Name, ESearchCase::IgnoreCase))
+				{
+					ExistingGuid = D.VarGuid;
+					break;
+				}
+			}
 		}
-		TArray<FStructVariableDescription>& Descs = FStructureEditorUtils::GetVarDesc(Struct);
-		const FGuid NewGuid = Descs.Last().VarGuid;
-		FStructureEditorUtils::RenameVariable(Struct, NewGuid, F.Name);
-		FStructureEditorUtils::ChangeVariableDefaultValue(Struct, NewGuid, F.DefaultVal);
+
+		if (ExistingGuid.IsValid())
+		{
+			FStructureEditorUtils::ChangeVariableDefaultValue(Struct, ExistingGuid, F.DefaultVal);
+		}
+		else
+		{
+			if (!FStructureEditorUtils::AddVariable(Struct, F.Type))
+			{
+				UE_LOG(LogAwesomeBPGen, Error, TEXT("Failed to add struct field %s"), F.Name);
+				return nullptr;
+			}
+			TArray<FStructVariableDescription>& Descs = FStructureEditorUtils::GetVarDesc(Struct);
+			const FGuid NewGuid = Descs.Last().VarGuid;
+			FStructureEditorUtils::RenameVariable(Struct, NewGuid, F.Name);
+			FStructureEditorUtils::ChangeVariableDefaultValue(Struct, NewGuid, F.DefaultVal);
+		}
 	}
 
 	for (const FGuid& G : InitialGuids)
@@ -713,26 +737,27 @@ int32 FindMaterialSlotIndex(UStaticMesh* Mesh, const TCHAR* Substring, int32 Fal
 
 FString UAwesomeBPGenLibrary::Ping()
 {
-	return TEXT("AwesomeBPGen Ready!");
+	return TEXT("AwesomeBPGen Ready! (v0.2)");
 }
 
 bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 {
 	UE_LOG(LogAwesomeBPGen, Log, TEXT("============================================================"));
-	UE_LOG(LogAwesomeBPGen, Log, TEXT("AwesomeBPGen: Building CrossGameArsenal Scout Portal Gun Mod"));
+	UE_LOG(LogAwesomeBPGen, Log, TEXT("AwesomeBPGen v0.2: Building CrossGameArsenal Scout Portal Gun"));
 	UE_LOG(LogAwesomeBPGen, Log, TEXT("============================================================"));
 
 	// 1. 解析 DRG 原生 Suzie 动态类
 	UClass* ClsPlayerChar = FindRequiredClass(TEXT("PlayerCharacter"));
 	UClass* ClsGrappleGun = FindRequiredClass(TEXT("GrapplingHookGun"));
 	UClass* ClsInventory = FindRequiredClass(TEXT("InventoryComponent"));
+	UClass* ClsHealthBase = FindRequiredClass(TEXT("HealthComponentBase"));
 	UClass* ClsFSDGameState = FindRequiredClass(TEXT("FSDGameState"));
-	if (!ClsPlayerChar || !ClsGrappleGun || !ClsInventory || !ClsFSDGameState)
+	if (!ClsPlayerChar || !ClsGrappleGun || !ClsInventory || !ClsHealthBase || !ClsFSDGameState)
 	{
 		return false;
 	}
 
-	// 2. 加载由 sync_ue_assets.py 生成的网格与材质
+	// 2. 加载 Mod 自有网格、材质与 16:9 RenderTarget
 	UStaticMesh* MeshGun = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/CrossGameArsenal/Meshes/SM_PortalGun_LowPoly.SM_PortalGun_LowPoly"));
 	UStaticMesh* MeshRing = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/CrossGameArsenal/Meshes/SM_PortalRing_LowPoly.SM_PortalRing_LowPoly"));
 	UStaticMesh* MeshDisc = LoadObject<UStaticMesh>(nullptr, TEXT("/Game/CrossGameArsenal/Meshes/SM_PortalSurface_Disc.SM_PortalSurface_Disc"));
@@ -740,15 +765,30 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	UMaterialInterface* MatOrange = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CrossGameArsenal/Materials/M_Portal_Orange.M_Portal_Orange"));
 	UMaterialInterface* MatSurface = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CrossGameArsenal/Materials/M_Portal_Surface.M_Portal_Surface"));
 	UMaterialInterface* MatCore = LoadObject<UMaterialInterface>(nullptr, TEXT("/Game/CrossGameArsenal/Materials/M_PortalGun_Core.M_PortalGun_Core"));
-	if (!MeshGun || !MeshRing || !MeshDisc || !MatBlue || !MatOrange || !MatSurface || !MatCore)
+	UTextureRenderTarget2D* RTBlue = LoadObject<UTextureRenderTarget2D>(nullptr, TEXT("/Game/CrossGameArsenal/Materials/RT_PortalBlue.RT_PortalBlue"));
+	UTextureRenderTarget2D* RTOrange = LoadObject<UTextureRenderTarget2D>(nullptr, TEXT("/Game/CrossGameArsenal/Materials/RT_PortalOrange.RT_PortalOrange"));
+	if (!MeshGun || !MeshRing || !MeshDisc || !MatBlue || !MatOrange || !MatSurface || !MatCore || !RTBlue || !RTOrange)
 	{
-		UE_LOG(LogAwesomeBPGen, Error, TEXT("Missing mesh/material assets! Run sync_ue_assets.py first."));
+		UE_LOG(LogAwesomeBPGen, Error, TEXT("Missing mesh/material/RT assets! Run sync_ue_assets.py first."));
 		return false;
 	}
+
+	// 3. 加载 DRG 原版 SFX & VFX 资产（属于 DirectoriesToNeverCook，打包体积增加 0 KB！）
+	USoundBase* SfxFire = LoadObject<USoundBase>(nullptr, TEXT("/Game/Audio/SFX/Enemies/Facility/FacilityRollerDrone/FacilityDroneLaserFire_Power_Cue.FacilityDroneLaserFire_Power_Cue"));
+	USoundBase* SfxPortalOpen = LoadObject<USoundBase>(nullptr, TEXT("/Game/Audio/SFX/Enemies/Facility/FacilitySwarmer/FacilityRobotsSpawnInZap_Cue.FacilityRobotsSpawnInZap_Cue"));
+	USoundBase* SfxTeleport = LoadObject<USoundBase>(nullptr, TEXT("/Game/Audio/SFX/Enemies/Facility/FacilityBoss/Caretaker_Phasebomb_TeleportStart_Cue.Caretaker_Phasebomb_TeleportStart_Cue"));
+	UParticleSystem* VfxPortalOpen = LoadObject<UParticleSystem>(nullptr, TEXT("/Game/Art/Particles/P_ShieldDisruption.P_ShieldDisruption"));
+	UParticleSystem* VfxTeleport = LoadObject<UParticleSystem>(nullptr, TEXT("/Game/GameElements/Bar/DrinkEffects/P_BeerEffect_WormHoleTeleport.P_BeerEffect_WormHoleTeleport"));
+	if (!SfxFire || !SfxPortalOpen || !SfxTeleport || !VfxPortalOpen || !VfxTeleport)
+	{
+		UE_LOG(LogAwesomeBPGen, Error, TEXT("Failed to load one or more native DRG SFX/VFX assets from mounted pak!"));
+		return false;
+	}
+
 	const int32 CoreSlotIdx = FindMaterialSlotIndex(MeshGun, TEXT("Core"), 2);
 	UE_LOG(LogAwesomeBPGen, Log, TEXT("Detected M_PortalGun_Core material slot index = %d"), CoreSlotIdx);
 
-	// 3. 生成 ST_PortalGunConfig 与 DT_PortalGunConfig
+	// 4. 生成/增量更新 ST_PortalGunConfig 与 DT_PortalGunConfig
 	UUserDefinedStruct* PortalStruct = BuildPortalGunStruct(TEXT("/Game/CrossGameArsenal/Data/ST_PortalGunConfig"), TEXT("ST_PortalGunConfig"));
 	if (!PortalStruct)
 	{
@@ -761,7 +801,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	}
 
 	// =========================================================================
-	// 4. 构建 BP_PortalActor
+	// 5. 构建 BP_PortalActor (含放大尺寸、实时门内透视、传送音效/特效、摔落缓冲保护)
 	// =========================================================================
 	UBlueprint* BP_Portal = CreateCleanBlueprint(TEXT("/Game/CrossGameArsenal/Blueprints/BP_PortalActor"), TEXT("BP_PortalActor"), AActor::StaticClass());
 	if (!BP_Portal)
@@ -773,9 +813,11 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		CDO->SetReplicates(true);
 		CDO->SetReplicatingMovement(true);
 		CDO->bAlwaysRelevant = true;
+		CDO->PrimaryActorTick.bCanEverTick = true;
+		CDO->PrimaryActorTick.bStartWithTickEnabled = true;
 	}
 
-	// SCS 组件：Root -> PortalRing, PortalSurface, TriggerBox
+	// SCS 组件：Root -> PortalRing, PortalSurface, TriggerBox, PortalCamera (SceneCapture2D)
 	{
 		USimpleConstructionScript* SCS = BP_Portal->SimpleConstructionScript;
 		USCS_Node* RootNode = SCS->CreateNode(USceneComponent::StaticClass(), TEXT("PortalRoot"));
@@ -804,112 +846,517 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		USCS_Node* BoxNode = SCS->CreateNode(UBoxComponent::StaticClass(), TEXT("TriggerBox"));
 		if (UBoxComponent* BoxComp = Cast<UBoxComponent>(BoxNode->ComponentTemplate))
 		{
-			BoxComp->InitBoxExtent(FVector(55.0f, 82.0f, 122.0f));
-			BoxComp->SetRelativeLocation(FVector(25.0f, 0.0f, 0.0f));
+			// 放大触发厚度与范围（再乘 PortalScale），高速飞跃时绝不漏触发
+			BoxComp->InitBoxExtent(FVector(75.0f, 92.0f, 132.0f));
+			BoxComp->SetRelativeLocation(FVector(30.0f, 0.0f, 0.0f));
 			BoxComp->SetCollisionProfileName(TEXT("OverlapAllDynamic"));
 			BoxComp->SetGenerateOverlapEvents(true);
 		}
 		RootNode->AddChildNode(BoxNode);
+
+		USCS_Node* CamNode = SCS->CreateNode(USceneCaptureComponent2D::StaticClass(), TEXT("PortalCamera"));
+		if (USceneCaptureComponent2D* CamComp = Cast<USceneCaptureComponent2D>(CamNode->ComponentTemplate))
+		{
+			CamComp->bCaptureEveryFrame = false;
+			CamComp->bCaptureOnMovement = false;
+			CamComp->CaptureSource = ESceneCaptureSource::SCS_FinalColorLDR;
+			CamComp->FOVAngle = 90.0f;
+			CamComp->MaxViewDistanceOverride = 6000.0f;
+			CamComp->LODDistanceFactor = 1.5f;
+			CamComp->TextureTarget = RTBlue;
+			CamComp->SetRelativeLocation(FVector(18.0f, 0.0f, 0.0f));
+		}
+		RootNode->AddChildNode(CamNode);
 	}
 
 	// 变量
 	FBPBuilder PBuilder(BP_Portal, BP_Portal->UbergraphPages[0]);
 	PBuilder.AddMemberVar(TEXT("bIsOrange"), PinBool(), TEXT("false"), CPF_Net | CPF_RepNotify, TEXT("OnRep_bIsOrange"));
-	PBuilder.AddMemberVar(TEXT("LinkedPortal"), PinObj(BP_Portal->GeneratedClass), TEXT(""), CPF_Net);
-	PBuilder.AddMemberVar(TEXT("PortalExitOffset"), PinFloat(), TEXT("115.0"), CPF_Net);
+	PBuilder.AddMemberVar(TEXT("LinkedPortal"), PinObj(BP_Portal->GeneratedClass), TEXT(""), CPF_Net | CPF_RepNotify, TEXT("OnRep_LinkedPortal"));
+	PBuilder.AddMemberVar(TEXT("PortalScale"), PinFloat(), TEXT("1.75"), CPF_Net | CPF_RepNotify, TEXT("OnRep_PortalScale"));
+	PBuilder.AddMemberVar(TEXT("EnableSceneCapture"), PinBool(), TEXT("true"), CPF_Net);
+	PBuilder.AddMemberVar(TEXT("PortalExitOffset"), PinFloat(), TEXT("135.0"), CPF_Net);
 	PBuilder.AddMemberVar(TEXT("MomentumMultiplier"), PinFloat(), TEXT("1.15"), CPF_Net);
 	PBuilder.AddMemberVar(TEXT("MinExitSpeed"), PinFloat(), TEXT("650.0"), CPF_Net);
 	PBuilder.AddMemberVar(TEXT("MaxExitSpeed"), PinFloat(), TEXT("2800.0"), CPF_Net);
-	PBuilder.AddMemberVar(TEXT("TeleportCooldown"), PinFloat(), TEXT("0.35"), CPF_Net);
+	PBuilder.AddMemberVar(TEXT("TeleportCooldown"), PinFloat(), TEXT("0.60"), CPF_Net);
+	PBuilder.AddMemberVar(TEXT("FallImmunityDuration"), PinFloat(), TEXT("4.0"), CPF_Net);
+	PBuilder.AddMemberVar(TEXT("SurfaceMID"), PinObj(UMaterialInstanceDynamic::StaticClass()));
 	PBuilder.AddMemberVar(TEXT("LastTeleportedActor"), PinObj(AActor::StaticClass()));
 	PBuilder.AddMemberVar(TEXT("LastTeleportTime"), PinFloat(), TEXT("-10.0"));
+	PBuilder.AddMemberVar(TEXT("ProtectedPlayers"), PinObj(ClsPlayerChar, EPinContainerType::Array));
+	PBuilder.AddMemberVar(TEXT("RestoreIdx"), PinInt(), TEXT("0"));
 
-	// 先编译一次骨架以便函数与自引用引脚识别新变量与组件
+	// 先在 EventGraph 声明供内部/网络调用的 CustomEvents，再预编译一次骨架
+	PBuilder.SetPos(0, 720);
+	auto* EvTeleportFX = PBuilder.AddCustomEvent(
+		TEXT("Multicast_OnTeleportFX"),
+		FUNC_Net | FUNC_NetMulticast,
+		{
+			{TEXT("EnterLoc"), PinVector()},
+			{TEXT("ExitLoc"), PinVector()},
+		});
+	PBuilder.SetPos(0, 1120);
+	auto* EvEndFallProt = PBuilder.AddCustomEvent(TEXT("EndFallProtection"));
+	PBuilder.SetPos(0, 1380);
+	auto* EvRestoreStep = PBuilder.AddCustomEvent(TEXT("Internal_RestoreFallStep"));
+	PBuilder.SetPos(0, 1720);
+	auto* EvGrantFallProt = PBuilder.AddCustomEvent(
+		TEXT("GrantFallProtection"),
+		0,
+		{{TEXT("TargetPlayer"), PinObj(ClsPlayerChar)}});
+
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP_Portal);
 	FKismetEditorUtilities::CompileBlueprint(BP_Portal, EBlueprintCompileOptions::SkipGarbageCollection);
 
-	// 函数 ApplyPortalVisuals()
+	// 函数 ApplyPortalVisuals()：同步尺寸缩放、隐藏自身组件、绑定 RT、切换实时透视开关
 	{
 		UK2Node_FunctionEntry* Entry = nullptr;
 		UEdGraph* G = AddFunctionGraphWithEntry(BP_Portal, TEXT("ApplyPortalVisuals"), Entry);
 		FBPBuilder FB(BP_Portal, G);
-		FB.SetPos(280, 0);
+
+		// 1. 缩放传送门（X 厚度维持 1.0，Y/Z 宽高按 PortalScale 放大）
+		FB.SetPos(240, 0);
+		auto* GetScale = FB.AddGetSelfVar(TEXT("PortalScale"));
+		auto* ClampScale = FB.AddCall(UKismetMathLibrary::StaticClass(), TEXT("FClamp"));
+		FB.Connect(FB.Pin(GetScale, TEXT("PortalScale")), FB.Pin(ClampScale, TEXT("Value")));
+		FB.Pin(ClampScale, TEXT("Min"))->DefaultValue = TEXT("0.5");
+		FB.Pin(ClampScale, TEXT("Max"))->DefaultValue = TEXT("5.0");
+
+		auto* MakeScaleVec = FB.AddCall(UKismetMathLibrary::StaticClass(), TEXT("MakeVector"));
+		FB.Pin(MakeScaleVec, TEXT("X"))->DefaultValue = TEXT("1.0");
+		FB.Connect(FB.Pin(ClampScale, TEXT("ReturnValue")), FB.Pin(MakeScaleVec, TEXT("Y")));
+		FB.Connect(FB.Pin(ClampScale, TEXT("ReturnValue")), FB.Pin(MakeScaleVec, TEXT("Z")));
+
+		auto* SetActorScale = FB.AddCall(AActor::StaticClass(), TEXT("SetActorScale3D"));
+		FB.LinkExec(Entry, SetActorScale);
+		FB.Connect(FB.Pin(MakeScaleVec, TEXT("ReturnValue")), FB.Pin(SetActorScale, TEXT("NewScale3D")));
+
+		// 2. 让 PortalCamera 隐藏自身 Actor（避免门自己的面片挡住出口镜头）
+		FB.StepX();
+		auto* HideSelf = FB.AddCall(USceneCaptureComponent::StaticClass(), TEXT("HideActorComponents"));
+		FB.LinkExec(SetActorScale, HideSelf);
+		FB.Connect(FB.Pin(FB.AddGetSelfVar(TEXT("PortalCamera")), TEXT("PortalCamera")), FB.Pin(HideSelf, TEXT("self")));
+		FB.Connect(FB.Pin(FB.AddSelf(), TEXT("self")), FB.Pin(HideSelf, TEXT("InActor")));
+
+		// 3. 计算 UseRenderTarget = (IsValid(LinkedPortal) && EnableSceneCapture) ? 1.0 : 0.0
+		auto* ValidLink = FB.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
+		FB.Connect(FB.Pin(FB.AddGetSelfVar(TEXT("LinkedPortal")), TEXT("LinkedPortal")), FB.Pin(ValidLink, TEXT("Object")));
+		auto* AndLive = FB.AddCall(UKismetMathLibrary::StaticClass(), TEXT("BooleanAND"));
+		FB.Connect(FB.Pin(ValidLink, TEXT("ReturnValue")), FB.Pin(AndLive, TEXT("A")));
+		FB.Connect(FB.Pin(FB.AddGetSelfVar(TEXT("EnableSceneCapture")), TEXT("EnableSceneCapture")), FB.Pin(AndLive, TEXT("B")));
+		auto* UseRTFloat = FB.AddCall(UKismetMathLibrary::StaticClass(), TEXT("SelectFloat"));
+		FB.Pin(UseRTFloat, TEXT("A"))->DefaultValue = TEXT("1.0");
+		FB.Pin(UseRTFloat, TEXT("B"))->DefaultValue = TEXT("0.0");
+		FB.Connect(FB.Pin(AndLive, TEXT("ReturnValue")), FB.Pin(UseRTFloat, TEXT("bPickA")));
+
+		// 4. 分支配置蓝门 / 橙门材质与 RenderTarget
+		FB.StepX();
 		auto* Br = FB.AddBranch();
-		auto* GetOrange = FB.AddGetSelfVar(TEXT("bIsOrange"));
-		FB.LinkExec(Entry, Br);
-		FB.Connect(FB.Pin(GetOrange, TEXT("bIsOrange")), FB.Pin(Br, TEXT("Condition")));
+		FB.LinkExec(HideSelf, Br);
+		FB.Connect(FB.Pin(FB.AddGetSelfVar(TEXT("bIsOrange")), TEXT("bIsOrange")), FB.Pin(Br, TEXT("Condition")));
 
-		// True (Orange)
-		FB.SetPos(620, -140);
-		auto* GetRingO = FB.AddGetSelfVar(TEXT("PortalRing"));
-		auto* SetMatO = FB.AddCall(UPrimitiveComponent::StaticClass(), TEXT("SetMaterial"));
-		FB.Pin(SetMatO, TEXT("ElementIndex"))->DefaultValue = TEXT("0");
-		FB.Pin(SetMatO, TEXT("Material"))->DefaultObject = MatOrange;
-		FB.Connect(FB.Pin(Br, TEXT("then")), FB.ExecIn(SetMatO));
-		FB.Connect(FB.Pin(GetRingO, TEXT("PortalRing")), FB.Pin(SetMatO, TEXT("self")));
+		auto WireColorBranch = [&](UEdGraphPin* ExecPin, UMaterialInterface* RingMat, const TCHAR* ColorStr, UTextureRenderTarget2D* CaptureRT, UTextureRenderTarget2D* DisplayRT, int32 BranchY)
+		{
+			FB.SetPos(1180, BranchY);
+			// 设置 PortalCamera->TextureTarget = CaptureRT
+			auto* SetCamRT = FB.AddSetExtVar(USceneCaptureComponent2D::StaticClass(), TEXT("TextureTarget"));
+			FB.Connect(ExecPin, FB.ExecIn(SetCamRT));
+			FB.Connect(FB.Pin(FB.AddGetSelfVar(TEXT("PortalCamera")), TEXT("PortalCamera")), FB.Pin(SetCamRT, TEXT("self")));
+			FB.Pin(SetCamRT, TEXT("TextureTarget"))->DefaultObject = CaptureRT;
 
-		FB.StepX();
-		auto* GetSurfO = FB.AddGetSelfVar(TEXT("PortalSurface"));
-		auto* MidO = FB.AddCall(UPrimitiveComponent::StaticClass(), TEXT("CreateDynamicMaterialInstance"));
-		FB.Pin(MidO, TEXT("ElementIndex"))->DefaultValue = TEXT("0");
-		FB.Pin(MidO, TEXT("SourceMaterial"))->DefaultObject = MatSurface;
-		FB.LinkExec(SetMatO, MidO);
-		FB.Connect(FB.Pin(GetSurfO, TEXT("PortalSurface")), FB.Pin(MidO, TEXT("self")));
+			FB.StepX();
+			auto* SetMat = FB.AddCall(UPrimitiveComponent::StaticClass(), TEXT("SetMaterial"));
+			FB.LinkExec(SetCamRT, SetMat);
+			FB.Connect(FB.Pin(FB.AddGetSelfVar(TEXT("PortalRing")), TEXT("PortalRing")), FB.Pin(SetMat, TEXT("self")));
+			FB.Pin(SetMat, TEXT("ElementIndex"))->DefaultValue = TEXT("0");
+			FB.Pin(SetMat, TEXT("Material"))->DefaultObject = RingMat;
 
-		FB.StepX();
-		auto* SetColO = FB.AddCall(UMaterialInstanceDynamic::StaticClass(), TEXT("SetVectorParameterValue"));
-		FB.Pin(SetColO, TEXT("ParameterName"))->DefaultValue = TEXT("PortalColor");
-		FB.Pin(SetColO, TEXT("Value"))->DefaultValue = TEXT("(R=1.0,G=0.36,B=0.02,A=1.0)");
-		FB.LinkExec(MidO, SetColO);
-		FB.Connect(FB.Pin(MidO, TEXT("ReturnValue")), FB.Pin(SetColO, TEXT("self")));
+			FB.StepX();
+			auto* MakeMID = FB.AddCall(UPrimitiveComponent::StaticClass(), TEXT("CreateDynamicMaterialInstance"));
+			FB.LinkExec(SetMat, MakeMID);
+			FB.Connect(FB.Pin(FB.AddGetSelfVar(TEXT("PortalSurface")), TEXT("PortalSurface")), FB.Pin(MakeMID, TEXT("self")));
+			FB.Pin(MakeMID, TEXT("ElementIndex"))->DefaultValue = TEXT("0");
+			FB.Pin(MakeMID, TEXT("SourceMaterial"))->DefaultObject = MatSurface;
 
-		// False (Blue)
-		FB.SetPos(620, 180);
-		auto* GetRingB = FB.AddGetSelfVar(TEXT("PortalRing"));
-		auto* SetMatB = FB.AddCall(UPrimitiveComponent::StaticClass(), TEXT("SetMaterial"));
-		FB.Pin(SetMatB, TEXT("ElementIndex"))->DefaultValue = TEXT("0");
-		FB.Pin(SetMatB, TEXT("Material"))->DefaultObject = MatBlue;
-		FB.Connect(FB.Pin(Br, TEXT("else")), FB.ExecIn(SetMatB));
-		FB.Connect(FB.Pin(GetRingB, TEXT("PortalRing")), FB.Pin(SetMatB, TEXT("self")));
+			FB.StepX();
+			auto* SaveMID = FB.AddSetSelfVar(TEXT("SurfaceMID"));
+			FB.LinkExec(MakeMID, SaveMID);
+			FB.Connect(FB.Pin(MakeMID, TEXT("ReturnValue")), FB.Pin(SaveMID, TEXT("SurfaceMID")));
 
-		FB.StepX();
-		auto* GetSurfB = FB.AddGetSelfVar(TEXT("PortalSurface"));
-		auto* MidB = FB.AddCall(UPrimitiveComponent::StaticClass(), TEXT("CreateDynamicMaterialInstance"));
-		FB.Pin(MidB, TEXT("ElementIndex"))->DefaultValue = TEXT("0");
-		FB.Pin(MidB, TEXT("SourceMaterial"))->DefaultObject = MatSurface;
-		FB.LinkExec(SetMatB, MidB);
-		FB.Connect(FB.Pin(GetSurfB, TEXT("PortalSurface")), FB.Pin(MidB, TEXT("self")));
+			FB.StepX();
+			auto* SetCol = FB.AddCall(UMaterialInstanceDynamic::StaticClass(), TEXT("SetVectorParameterValue"));
+			FB.LinkExec(SaveMID, SetCol);
+			FB.Connect(FB.Pin(MakeMID, TEXT("ReturnValue")), FB.Pin(SetCol, TEXT("self")));
+			FB.Pin(SetCol, TEXT("ParameterName"))->DefaultValue = TEXT("PortalColor");
+			FB.Pin(SetCol, TEXT("Value"))->DefaultValue = ColorStr;
 
-		FB.StepX();
-		auto* SetColB = FB.AddCall(UMaterialInstanceDynamic::StaticClass(), TEXT("SetVectorParameterValue"));
-		FB.Pin(SetColB, TEXT("ParameterName"))->DefaultValue = TEXT("PortalColor");
-		FB.Pin(SetColB, TEXT("Value"))->DefaultValue = TEXT("(R=0.04,G=0.58,B=1.0,A=1.0)");
-		FB.LinkExec(MidB, SetColB);
-		FB.Connect(FB.Pin(MidB, TEXT("ReturnValue")), FB.Pin(SetColB, TEXT("self")));
+			FB.StepX();
+			auto* SetTex = FB.AddCall(UMaterialInstanceDynamic::StaticClass(), TEXT("SetTextureParameterValue"));
+			FB.LinkExec(SetCol, SetTex);
+			FB.Connect(FB.Pin(MakeMID, TEXT("ReturnValue")), FB.Pin(SetTex, TEXT("self")));
+			FB.Pin(SetTex, TEXT("ParameterName"))->DefaultValue = TEXT("PortalRenderTarget");
+			FB.Pin(SetTex, TEXT("Value"))->DefaultObject = DisplayRT;
+
+			FB.StepX();
+			auto* SetUseRT = FB.AddCall(UMaterialInstanceDynamic::StaticClass(), TEXT("SetScalarParameterValue"));
+			FB.LinkExec(SetTex, SetUseRT);
+			FB.Connect(FB.Pin(MakeMID, TEXT("ReturnValue")), FB.Pin(SetUseRT, TEXT("self")));
+			FB.Pin(SetUseRT, TEXT("ParameterName"))->DefaultValue = TEXT("UseRenderTarget");
+			FB.Connect(FB.Pin(UseRTFloat, TEXT("ReturnValue")), FB.Pin(SetUseRT, TEXT("Value")));
+		};
+
+		// 橙门：自身 PortalCamera 拍入 RT_PortalOrange，门面显示 RT_PortalBlue
+		WireColorBranch(FB.Pin(Br, TEXT("then")), MatOrange, TEXT("(R=1.0,G=0.36,B=0.02,A=1.0)"), RTOrange, RTBlue, -180);
+		// 蓝门：自身 PortalCamera 拍入 RT_PortalBlue，门面显示 RT_PortalOrange
+		WireColorBranch(FB.Pin(Br, TEXT("else")), MatBlue, TEXT("(R=0.04,G=0.58,B=1.0,A=1.0)"), RTBlue, RTOrange, 220);
 
 		PBuilder.ErrorCount += FB.ErrorCount;
 	}
 
-	// 函数 OnRep_bIsOrange() -> ApplyPortalVisuals()
+	// RepNotify 函数：OnRep_bIsOrange / OnRep_LinkedPortal / OnRep_PortalScale -> ApplyPortalVisuals()
+	for (FName RepFn : {TEXT("OnRep_bIsOrange"), TEXT("OnRep_LinkedPortal"), TEXT("OnRep_PortalScale")})
 	{
 		UK2Node_FunctionEntry* Entry = nullptr;
-		UEdGraph* G = AddFunctionGraphWithEntry(BP_Portal, TEXT("OnRep_bIsOrange"), Entry);
+		UEdGraph* G = AddFunctionGraphWithEntry(BP_Portal, RepFn, Entry);
 		FBPBuilder FB(BP_Portal, G);
-		FB.SetPos(280, 0);
-		auto* CallApply = FB.AddSelfCall(TEXT("ApplyPortalVisuals"));
-		FB.LinkExec(Entry, CallApply);
+		FB.SetPos(260, 0);
+		FB.LinkExec(Entry, FB.AddSelfCall(TEXT("ApplyPortalVisuals")));
 		PBuilder.ErrorCount += FB.ErrorCount;
 	}
 
-	// EventGraph: BeginPlay -> ApplyPortalVisuals; ReceiveActorBeginOverlap -> 动量守恒传送
+	// BP_PortalActor EventGraph
 	{
-		PBuilder.SetPos(0, -200);
+		// 1. BeginPlay -> ApplyPortalVisuals
+		PBuilder.SetPos(0, -320);
 		auto* BeginPlay = PBuilder.AddEvent(AActor::StaticClass(), TEXT("ReceiveBeginPlay"));
 		PBuilder.StepX();
-		auto* CallApply = PBuilder.AddSelfCall(TEXT("ApplyPortalVisuals"));
-		PBuilder.LinkExec(BeginPlay, CallApply);
+		PBuilder.LinkExec(BeginPlay, PBuilder.AddSelfCall(TEXT("ApplyPortalVisuals")));
 
-		// Overlap Teleport
+		// 2. EndPlay (Server) -> 恢复所有仍受本门保护玩家的受击开关，防止任何无敌残留
+		PBuilder.SetPos(0, -560);
+		auto* EndPlay = PBuilder.AddEvent(AActor::StaticClass(), TEXT("ReceiveEndPlay"));
+		PBuilder.StepX();
+		auto* BrEndAuth = PBuilder.AddBranch();
+		PBuilder.LinkExec(EndPlay, BrEndAuth);
+		PBuilder.Connect(PBuilder.Pin(PBuilder.AddCall(AActor::StaticClass(), TEXT("HasAuthority")), TEXT("ReturnValue")), PBuilder.Pin(BrEndAuth, TEXT("Condition")));
+		PBuilder.Connect(PBuilder.Pin(BrEndAuth, TEXT("then")), PBuilder.ExecIn(PBuilder.AddSelfCall(TEXT("EndFallProtection"))));
+
+		// 3. ReceiveTick -> 实时门内透视渲染（安全前置镜头，无需 GlobalClipPlane 绝不穿岩！）
+		PBuilder.SetPos(0, -1080);
+		auto* EvTick = PBuilder.AddEvent(AActor::StaticClass(), TEXT("ReceiveTick"));
+		PBuilder.StepX();
+		auto* ValidLinkTick = PBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
+		PBuilder.Connect(PBuilder.Pin(PBuilder.AddGetSelfVar(TEXT("LinkedPortal")), TEXT("LinkedPortal")), PBuilder.Pin(ValidLinkTick, TEXT("Object")));
+		auto* CanCapture = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("BooleanAND"));
+		PBuilder.Connect(PBuilder.Pin(PBuilder.AddGetSelfVar(TEXT("EnableSceneCapture")), TEXT("EnableSceneCapture")), PBuilder.Pin(CanCapture, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(ValidLinkTick, TEXT("ReturnValue")), PBuilder.Pin(CanCapture, TEXT("B")));
+		auto* BrCap = PBuilder.AddBranch();
+		PBuilder.LinkExec(EvTick, BrCap);
+		PBuilder.Connect(PBuilder.Pin(CanCapture, TEXT("ReturnValue")), PBuilder.Pin(BrCap, TEXT("Condition")));
+
+		// Else：另一扇门失效时，自动关闭透视切回纯能量面
+		{
+			auto* ValidSurf = PBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
+			PBuilder.Connect(PBuilder.Pin(PBuilder.AddGetSelfVar(TEXT("SurfaceMID")), TEXT("SurfaceMID")), PBuilder.Pin(ValidSurf, TEXT("Object")));
+			auto* BrSurf = PBuilder.AddBranch();
+			PBuilder.Connect(PBuilder.Pin(BrCap, TEXT("else")), PBuilder.ExecIn(BrSurf));
+			PBuilder.Connect(PBuilder.Pin(ValidSurf, TEXT("ReturnValue")), PBuilder.Pin(BrSurf, TEXT("Condition")));
+			auto* SetOff = PBuilder.AddCall(UMaterialInstanceDynamic::StaticClass(), TEXT("SetScalarParameterValue"));
+			PBuilder.Connect(PBuilder.Pin(BrSurf, TEXT("then")), PBuilder.ExecIn(SetOff));
+			PBuilder.Connect(PBuilder.Pin(PBuilder.AddGetSelfVar(TEXT("SurfaceMID")), TEXT("SurfaceMID")), PBuilder.Pin(SetOff, TEXT("self")));
+			PBuilder.Pin(SetOff, TEXT("ParameterName"))->DefaultValue = TEXT("UseRenderTarget");
+			PBuilder.Pin(SetOff, TEXT("Value"))->DefaultValue = TEXT("0.0");
+		}
+
+		// Then：取本地 PlayerCameraManager(0)
+		PBuilder.StepX();
+		auto* GetCamMgr = PBuilder.AddCall(UGameplayStatics::StaticClass(), TEXT("GetPlayerCameraManager"));
+		PBuilder.Pin(GetCamMgr, TEXT("PlayerIndex"))->DefaultValue = TEXT("0");
+		auto* ValidCam = PBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
+		PBuilder.Connect(PBuilder.Pin(GetCamMgr, TEXT("ReturnValue")), PBuilder.Pin(ValidCam, TEXT("Object")));
+		auto* BrCam = PBuilder.AddBranch();
+		PBuilder.Connect(PBuilder.Pin(BrCap, TEXT("then")), PBuilder.ExecIn(BrCam));
+		PBuilder.Connect(PBuilder.Pin(ValidCam, TEXT("ReturnValue")), PBuilder.Pin(BrCam, TEXT("Condition")));
+
+		// 距离 (< 6000 cm) 与正面可见性裁剪 (Dot(CamLoc - SelfLoc, SelfFwd) > -80)
+		PBuilder.StepX();
+		auto* GetCamLoc = PBuilder.AddCall(APlayerCameraManager::StaticClass(), TEXT("GetCameraLocation"));
+		PBuilder.Connect(PBuilder.Pin(GetCamMgr, TEXT("ReturnValue")), PBuilder.Pin(GetCamLoc, TEXT("self")));
+		auto* GetCamRot = PBuilder.AddCall(APlayerCameraManager::StaticClass(), TEXT("GetCameraRotation"));
+		PBuilder.Connect(PBuilder.Pin(GetCamMgr, TEXT("ReturnValue")), PBuilder.Pin(GetCamRot, TEXT("self")));
+		auto* GetCamFOV = PBuilder.AddCall(APlayerCameraManager::StaticClass(), TEXT("GetFOVAngle"));
+		PBuilder.Connect(PBuilder.Pin(GetCamMgr, TEXT("ReturnValue")), PBuilder.Pin(GetCamFOV, TEXT("self")));
+
+		auto* SelfLoc = PBuilder.AddCall(AActor::StaticClass(), TEXT("K2_GetActorLocation"));
+		auto* SelfRot = PBuilder.AddCall(AActor::StaticClass(), TEXT("K2_GetActorRotation"));
+		auto* SelfFwd = PBuilder.AddCall(AActor::StaticClass(), TEXT("GetActorForwardVector"));
+
+		auto* DeltaVec = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Subtract_VectorVector"));
+		PBuilder.Connect(PBuilder.Pin(GetCamLoc, TEXT("ReturnValue")), PBuilder.Pin(DeltaVec, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(SelfLoc, TEXT("ReturnValue")), PBuilder.Pin(DeltaVec, TEXT("B")));
+
+		auto* DistVal = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("VSize"));
+		PBuilder.Connect(PBuilder.Pin(DeltaVec, TEXT("ReturnValue")), PBuilder.Pin(DistVal, TEXT("A")));
+		auto* DistOk = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Less_FloatFloat"));
+		PBuilder.Connect(PBuilder.Pin(DistVal, TEXT("ReturnValue")), PBuilder.Pin(DistOk, TEXT("A")));
+		PBuilder.Pin(DistOk, TEXT("B"))->DefaultValue = TEXT("6000.0");
+
+		auto* FrontDot = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Dot_VectorVector"));
+		PBuilder.Connect(PBuilder.Pin(DeltaVec, TEXT("ReturnValue")), PBuilder.Pin(FrontDot, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(SelfFwd, TEXT("ReturnValue")), PBuilder.Pin(FrontDot, TEXT("B")));
+		auto* FrontOk = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Greater_FloatFloat"));
+		PBuilder.Connect(PBuilder.Pin(FrontDot, TEXT("ReturnValue")), PBuilder.Pin(FrontOk, TEXT("A")));
+		PBuilder.Pin(FrontOk, TEXT("B"))->DefaultValue = TEXT("-80.0");
+
+		auto* ShouldCap = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("BooleanAND"));
+		PBuilder.Connect(PBuilder.Pin(DistOk, TEXT("ReturnValue")), PBuilder.Pin(ShouldCap, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(FrontOk, TEXT("ReturnValue")), PBuilder.Pin(ShouldCap, TEXT("B")));
+
+		auto* BrCull = PBuilder.AddBranch();
+		PBuilder.Connect(PBuilder.Pin(BrCam, TEXT("then")), PBuilder.ExecIn(BrCull));
+		PBuilder.Connect(PBuilder.Pin(ShouldCap, TEXT("ReturnValue")), PBuilder.Pin(BrCull, TEXT("Condition")));
+
+		// 计算虚拟镜头位置 = Linked.Loc + Linked.Fwd * 18.0（始终位于出口岩壁外侧！）
+		PBuilder.StepX();
+		auto* GetLinkedTick = PBuilder.AddGetSelfVar(TEXT("LinkedPortal"));
+		auto* LinkLoc = PBuilder.AddCall(AActor::StaticClass(), TEXT("K2_GetActorLocation"));
+		PBuilder.Connect(PBuilder.Pin(GetLinkedTick, TEXT("LinkedPortal")), PBuilder.Pin(LinkLoc, TEXT("self")));
+		auto* LinkRot = PBuilder.AddCall(AActor::StaticClass(), TEXT("K2_GetActorRotation"));
+		PBuilder.Connect(PBuilder.Pin(GetLinkedTick, TEXT("LinkedPortal")), PBuilder.Pin(LinkRot, TEXT("self")));
+		auto* LinkFwd = PBuilder.AddCall(AActor::StaticClass(), TEXT("GetActorForwardVector"));
+		PBuilder.Connect(PBuilder.Pin(GetLinkedTick, TEXT("LinkedPortal")), PBuilder.Pin(LinkFwd, TEXT("self")));
+
+		auto* MulCamOff = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Multiply_VectorFloat"));
+		PBuilder.Connect(PBuilder.Pin(LinkFwd, TEXT("ReturnValue")), PBuilder.Pin(MulCamOff, TEXT("A")));
+		PBuilder.Pin(MulCamOff, TEXT("B"))->DefaultValue = TEXT("18.0");
+		auto* VirtCamLoc = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Add_VectorVector"));
+		PBuilder.Connect(PBuilder.Pin(LinkLoc, TEXT("ReturnValue")), PBuilder.Pin(VirtCamLoc, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(MulCamOff, TEXT("ReturnValue")), PBuilder.Pin(VirtCamLoc, TEXT("B")));
+
+		// 计算虚拟镜头朝向：Compose(Compose(MakeRelative(CamRotTf, SelfRotTf), FlipZ180Tf), LinkedRotTf)
+		auto* TfCam = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("MakeTransform"));
+		PBuilder.Connect(PBuilder.Pin(GetCamRot, TEXT("ReturnValue")), PBuilder.Pin(TfCam, TEXT("Rotation")));
+		auto* TfSelf = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("MakeTransform"));
+		PBuilder.Connect(PBuilder.Pin(SelfRot, TEXT("ReturnValue")), PBuilder.Pin(TfSelf, TEXT("Rotation")));
+		auto* TfLinked = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("MakeTransform"));
+		PBuilder.Connect(PBuilder.Pin(LinkRot, TEXT("ReturnValue")), PBuilder.Pin(TfLinked, TEXT("Rotation")));
+		auto* FlipRot = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("MakeRotator"));
+		PBuilder.Pin(FlipRot, TEXT("Roll"))->DefaultValue = TEXT("0.0");
+		PBuilder.Pin(FlipRot, TEXT("Pitch"))->DefaultValue = TEXT("0.0");
+		PBuilder.Pin(FlipRot, TEXT("Yaw"))->DefaultValue = TEXT("180.0");
+		auto* TfFlip = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("MakeTransform"));
+		PBuilder.Connect(PBuilder.Pin(FlipRot, TEXT("ReturnValue")), PBuilder.Pin(TfFlip, TEXT("Rotation")));
+
+		auto* TfCamInSelf = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("MakeRelativeTransform"));
+		PBuilder.Connect(PBuilder.Pin(TfCam, TEXT("ReturnValue")), PBuilder.Pin(TfCamInSelf, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(TfSelf, TEXT("ReturnValue")), PBuilder.Pin(TfCamInSelf, TEXT("RelativeTo")));
+
+		auto* TfCamInLinked = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("ComposeTransforms"));
+		PBuilder.Connect(PBuilder.Pin(TfCamInSelf, TEXT("ReturnValue")), PBuilder.Pin(TfCamInLinked, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(TfFlip, TEXT("ReturnValue")), PBuilder.Pin(TfCamInLinked, TEXT("B")));
+
+		auto* TfVirtWorld = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("ComposeTransforms"));
+		PBuilder.Connect(PBuilder.Pin(TfCamInLinked, TEXT("ReturnValue")), PBuilder.Pin(TfVirtWorld, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(TfLinked, TEXT("ReturnValue")), PBuilder.Pin(TfVirtWorld, TEXT("B")));
+
+		auto* BrkVirt = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("BreakTransform"));
+		PBuilder.Connect(PBuilder.Pin(TfVirtWorld, TEXT("ReturnValue")), PBuilder.Pin(BrkVirt, TEXT("InTransform")));
+
+		// 定位 LinkedPortal->PortalCamera、同步 FOV 并主动触发单帧 CaptureScene()
+		PBuilder.StepX();
+		auto* GetLinkedCam = PBuilder.AddGetExtVar(BP_Portal->GeneratedClass, TEXT("PortalCamera"));
+		PBuilder.Connect(PBuilder.Pin(GetLinkedTick, TEXT("LinkedPortal")), PBuilder.Pin(GetLinkedCam, TEXT("self")));
+
+		auto* SetCamTf = PBuilder.AddCall(USceneComponent::StaticClass(), TEXT("K2_SetWorldLocationAndRotation"));
+		PBuilder.Connect(PBuilder.Pin(BrCull, TEXT("then")), PBuilder.ExecIn(SetCamTf));
+		PBuilder.Connect(PBuilder.Pin(GetLinkedCam, TEXT("PortalCamera")), PBuilder.Pin(SetCamTf, TEXT("self")));
+		PBuilder.Connect(PBuilder.Pin(VirtCamLoc, TEXT("ReturnValue")), PBuilder.Pin(SetCamTf, TEXT("NewLocation")));
+		PBuilder.Connect(PBuilder.Pin(BrkVirt, TEXT("Rotation")), PBuilder.Pin(SetCamTf, TEXT("NewRotation")));
+		PBuilder.Pin(SetCamTf, TEXT("bSweep"))->DefaultValue = TEXT("false");
+		PBuilder.Pin(SetCamTf, TEXT("bTeleport"))->DefaultValue = TEXT("true");
+
+		PBuilder.StepX();
+		auto* SetCamFOV = PBuilder.AddSetExtVar(USceneCaptureComponent2D::StaticClass(), TEXT("FOVAngle"));
+		PBuilder.LinkExec(SetCamTf, SetCamFOV);
+		PBuilder.Connect(PBuilder.Pin(GetLinkedCam, TEXT("PortalCamera")), PBuilder.Pin(SetCamFOV, TEXT("self")));
+		PBuilder.Connect(PBuilder.Pin(GetCamFOV, TEXT("ReturnValue")), PBuilder.Pin(SetCamFOV, TEXT("FOVAngle")));
+
+		PBuilder.StepX();
+		auto* CapNow = PBuilder.AddCall(USceneCaptureComponent2D::StaticClass(), TEXT("CaptureScene"));
+		PBuilder.LinkExec(SetCamFOV, CapNow);
+		PBuilder.Connect(PBuilder.Pin(GetLinkedCam, TEXT("PortalCamera")), PBuilder.Pin(CapNow, TEXT("self")));
+
+		// 4. Multicast_OnTeleportFX(EnterLoc, ExitLoc) -> 传送音效 + 虫洞粒子特效（入口+出口）
+		PBuilder.SetPos(320, 720);
+		auto* PlayEnterSfx = PBuilder.AddCall(UGameplayStatics::StaticClass(), TEXT("PlaySoundAtLocation"));
+		PBuilder.LinkExec(EvTeleportFX, PlayEnterSfx);
+		PBuilder.Pin(PlayEnterSfx, TEXT("Sound"))->DefaultObject = SfxTeleport;
+		PBuilder.Connect(PBuilder.Pin(EvTeleportFX, TEXT("EnterLoc")), PBuilder.Pin(PlayEnterSfx, TEXT("Location")));
+		PBuilder.Pin(PlayEnterSfx, TEXT("VolumeMultiplier"))->DefaultValue = TEXT("1.0");
+		PBuilder.Pin(PlayEnterSfx, TEXT("PitchMultiplier"))->DefaultValue = TEXT("1.0");
+
+		PBuilder.StepX();
+		auto* PlayExitSfx = PBuilder.AddCall(UGameplayStatics::StaticClass(), TEXT("PlaySoundAtLocation"));
+		PBuilder.LinkExec(PlayEnterSfx, PlayExitSfx);
+		PBuilder.Pin(PlayExitSfx, TEXT("Sound"))->DefaultObject = SfxTeleport;
+		PBuilder.Connect(PBuilder.Pin(EvTeleportFX, TEXT("ExitLoc")), PBuilder.Pin(PlayExitSfx, TEXT("Location")));
+		PBuilder.Pin(PlayExitSfx, TEXT("VolumeMultiplier"))->DefaultValue = TEXT("1.0");
+		PBuilder.Pin(PlayExitSfx, TEXT("PitchMultiplier"))->DefaultValue = TEXT("1.12");
+
+		PBuilder.StepX();
+		auto* SpawnEnterVfx = PBuilder.AddCall(UGameplayStatics::StaticClass(), TEXT("SpawnEmitterAtLocation"));
+		PBuilder.LinkExec(PlayExitSfx, SpawnEnterVfx);
+		PBuilder.Pin(SpawnEnterVfx, TEXT("EmitterTemplate"))->DefaultObject = VfxTeleport;
+		PBuilder.Connect(PBuilder.Pin(EvTeleportFX, TEXT("EnterLoc")), PBuilder.Pin(SpawnEnterVfx, TEXT("Location")));
+		PBuilder.Pin(SpawnEnterVfx, TEXT("Scale"))->DefaultValue = TEXT("1.5,1.5,1.5");
+		PBuilder.Pin(SpawnEnterVfx, TEXT("bAutoDestroy"))->DefaultValue = TEXT("true");
+
+		PBuilder.StepX();
+		auto* SpawnExitVfx = PBuilder.AddCall(UGameplayStatics::StaticClass(), TEXT("SpawnEmitterAtLocation"));
+		PBuilder.LinkExec(SpawnEnterVfx, SpawnExitVfx);
+		PBuilder.Pin(SpawnExitVfx, TEXT("EmitterTemplate"))->DefaultObject = VfxTeleport;
+		PBuilder.Connect(PBuilder.Pin(EvTeleportFX, TEXT("ExitLoc")), PBuilder.Pin(SpawnExitVfx, TEXT("Location")));
+		PBuilder.Pin(SpawnExitVfx, TEXT("Scale"))->DefaultValue = TEXT("1.5,1.5,1.5");
+		PBuilder.Pin(SpawnExitVfx, TEXT("bAutoDestroy"))->DefaultValue = TEXT("true");
+
+		// 5. EndFallProtection + Internal_RestoreFallStep（安全还原所有穿门保护玩家的受击状态）
+		PBuilder.SetPos(320, 1120);
+		auto* ResetRestoreIdx = PBuilder.AddSetSelfVar(TEXT("RestoreIdx"));
+		PBuilder.Pin(ResetRestoreIdx, TEXT("RestoreIdx"))->DefaultValue = TEXT("0");
+		PBuilder.LinkExec(EvEndFallProt, ResetRestoreIdx);
+		PBuilder.LinkExec(ResetRestoreIdx, PBuilder.AddSelfCall(TEXT("Internal_RestoreFallStep")));
+
+		PBuilder.SetPos(320, 1380);
+		auto* GetProtArr = PBuilder.AddGetSelfVar(TEXT("ProtectedPlayers"));
+		auto* ProtLen = PBuilder.AddArrayCall(TEXT("Array_Length"));
+		PBuilder.Connect(PBuilder.Pin(GetProtArr, TEXT("ProtectedPlayers")), ProtLen->GetTargetArrayPin());
+		ProtLen->NotifyPinConnectionListChanged(ProtLen->GetTargetArrayPin());
+		auto* GetRIdx = PBuilder.AddGetSelfVar(TEXT("RestoreIdx"));
+		auto* LessRLen = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Less_IntInt"));
+		PBuilder.Connect(PBuilder.Pin(GetRIdx, TEXT("RestoreIdx")), PBuilder.Pin(LessRLen, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(ProtLen, TEXT("ReturnValue")), PBuilder.Pin(LessRLen, TEXT("B")));
+		auto* BrRLoop = PBuilder.AddBranch();
+		PBuilder.LinkExec(EvRestoreStep, BrRLoop);
+		PBuilder.Connect(PBuilder.Pin(LessRLen, TEXT("ReturnValue")), PBuilder.Pin(BrRLoop, TEXT("Condition")));
+
+		// 循环结束（else）-> Clear ProtectedPlayers
+		auto* ArrClr = PBuilder.AddArrayCall(TEXT("Array_Clear"));
+		PBuilder.Connect(PBuilder.Pin(BrRLoop, TEXT("else")), PBuilder.ExecIn(ArrClr));
+		PBuilder.Connect(PBuilder.Pin(GetProtArr, TEXT("ProtectedPlayers")), ArrClr->GetTargetArrayPin());
+		ArrClr->NotifyPinConnectionListChanged(ArrClr->GetTargetArrayPin());
+
+		// 循环体（then）-> 若玩家与 HealthComponent 有效则 SetCanTakeDamage(true)，递增并继续
+		PBuilder.StepX();
+		auto* ProtGet = PBuilder.AddArrayCall(TEXT("Array_Get"));
+		PBuilder.Connect(PBuilder.Pin(GetProtArr, TEXT("ProtectedPlayers")), ProtGet->GetTargetArrayPin());
+		ProtGet->NotifyPinConnectionListChanged(ProtGet->GetTargetArrayPin());
+		PBuilder.Connect(PBuilder.Pin(GetRIdx, TEXT("RestoreIdx")), PBuilder.Pin(ProtGet, TEXT("Index")));
+
+		auto* IsProtPValid = PBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
+		PBuilder.Connect(PBuilder.Pin(ProtGet, TEXT("Item")), PBuilder.Pin(IsProtPValid, TEXT("Object")));
+		auto* BrProtP = PBuilder.AddBranch();
+		PBuilder.Connect(PBuilder.Pin(BrRLoop, TEXT("then")), PBuilder.ExecIn(BrProtP));
+		PBuilder.Connect(PBuilder.Pin(IsProtPValid, TEXT("ReturnValue")), PBuilder.Pin(BrProtP, TEXT("Condition")));
+
+		PBuilder.StepX();
+		auto* GetHealthR = PBuilder.AddGetExtVar(ClsPlayerChar, TEXT("HealthComponent"));
+		PBuilder.Connect(PBuilder.Pin(ProtGet, TEXT("Item")), PBuilder.Pin(GetHealthR, TEXT("self")));
+		auto* IsHealthRValid = PBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
+		PBuilder.Connect(PBuilder.Pin(GetHealthR, TEXT("HealthComponent")), PBuilder.Pin(IsHealthRValid, TEXT("Object")));
+		auto* BrHealthR = PBuilder.AddBranch();
+		PBuilder.Connect(PBuilder.Pin(BrProtP, TEXT("then")), PBuilder.ExecIn(BrHealthR));
+		PBuilder.Connect(PBuilder.Pin(IsHealthRValid, TEXT("ReturnValue")), PBuilder.Pin(BrHealthR, TEXT("Condition")));
+
+		PBuilder.StepX();
+		auto* RestoreDmg = PBuilder.AddCall(ClsHealthBase, TEXT("SetCanTakeDamage"));
+		PBuilder.Connect(PBuilder.Pin(BrHealthR, TEXT("then")), PBuilder.ExecIn(RestoreDmg));
+		PBuilder.Connect(PBuilder.Pin(GetHealthR, TEXT("HealthComponent")), PBuilder.Pin(RestoreDmg, TEXT("self")));
+		PBuilder.Pin(RestoreDmg, TEXT("canTakeDamage"))->DefaultValue = TEXT("true");
+
+		PBuilder.StepX();
+		auto* AddR1 = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Add_IntInt"));
+		PBuilder.Connect(PBuilder.Pin(GetRIdx, TEXT("RestoreIdx")), PBuilder.Pin(AddR1, TEXT("A")));
+		PBuilder.Pin(AddR1, TEXT("B"))->DefaultValue = TEXT("1");
+		auto* SetNextR = PBuilder.AddSetSelfVar(TEXT("RestoreIdx"));
+		PBuilder.LinkExec(RestoreDmg, SetNextR);
+		PBuilder.Connect(PBuilder.Pin(BrProtP, TEXT("else")), PBuilder.ExecIn(SetNextR));
+		PBuilder.Connect(PBuilder.Pin(BrHealthR, TEXT("else")), PBuilder.ExecIn(SetNextR));
+		PBuilder.Connect(PBuilder.Pin(AddR1, TEXT("ReturnValue")), PBuilder.Pin(SetNextR, TEXT("RestoreIdx")));
+		PBuilder.LinkExec(SetNextR, PBuilder.AddSelfCall(TEXT("Internal_RestoreFallStep")));
+
+		// 6. GrantFallProtection(TargetPlayer)：跨门连跳自动续杯，绝不覆盖外部沙盒无敌！
+		PBuilder.SetPos(320, 1720);
+		auto* DurGt0 = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Greater_FloatFloat"));
+		PBuilder.Connect(PBuilder.Pin(PBuilder.AddGetSelfVar(TEXT("FallImmunityDuration")), TEXT("FallImmunityDuration")), PBuilder.Pin(DurGt0, TEXT("A")));
+		PBuilder.Pin(DurGt0, TEXT("B"))->DefaultValue = TEXT("0.0");
+		auto* BrDur = PBuilder.AddBranch();
+		PBuilder.LinkExec(EvGrantFallProt, BrDur);
+		PBuilder.Connect(PBuilder.Pin(DurGt0, TEXT("ReturnValue")), PBuilder.Pin(BrDur, TEXT("Condition")));
+
+		// 若对侧门当前正持有该玩家的保护记录，先移除并接管，防止对侧旧计时器提前取消保护
+		PBuilder.StepX();
+		auto* GetLinkProt = PBuilder.AddGetExtVar(BP_Portal->GeneratedClass, TEXT("ProtectedPlayers"));
+		PBuilder.Connect(PBuilder.Pin(PBuilder.AddGetSelfVar(TEXT("LinkedPortal")), TEXT("LinkedPortal")), PBuilder.Pin(GetLinkProt, TEXT("self")));
+		auto* RemoveFromLink = PBuilder.AddArrayCall(TEXT("Array_RemoveItem"));
+		PBuilder.Connect(PBuilder.Pin(BrDur, TEXT("then")), PBuilder.ExecIn(RemoveFromLink));
+		PBuilder.Connect(PBuilder.Pin(GetLinkProt, TEXT("ProtectedPlayers")), RemoveFromLink->GetTargetArrayPin());
+		RemoveFromLink->NotifyPinConnectionListChanged(RemoveFromLink->GetTargetArrayPin());
+		PBuilder.Connect(PBuilder.Pin(EvGrantFallProt, TEXT("TargetPlayer")), PBuilder.Pin(RemoveFromLink, TEXT("Item")));
+
+		PBuilder.StepX();
+		auto* GetHealthG = PBuilder.AddGetExtVar(ClsPlayerChar, TEXT("HealthComponent"));
+		PBuilder.Connect(PBuilder.Pin(EvGrantFallProt, TEXT("TargetPlayer")), PBuilder.Pin(GetHealthG, TEXT("self")));
+		auto* ValidHealthG = PBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
+		PBuilder.Connect(PBuilder.Pin(GetHealthG, TEXT("HealthComponent")), PBuilder.Pin(ValidHealthG, TEXT("Object")));
+		auto* BrHealthG = PBuilder.AddBranch();
+		PBuilder.LinkExec(RemoveFromLink, BrHealthG);
+		PBuilder.Connect(PBuilder.Pin(ValidHealthG, TEXT("ReturnValue")), PBuilder.Pin(BrHealthG, TEXT("Condition")));
+
+		// 判定：GetCanTakeDamage() || AlreadyInSelf || RemovedFromLinked
+		PBuilder.StepX();
+		auto* CanTakeNow = PBuilder.AddCall(ClsHealthBase, TEXT("GetCanTakeDamage"));
+		PBuilder.Connect(PBuilder.Pin(GetHealthG, TEXT("HealthComponent")), PBuilder.Pin(CanTakeNow, TEXT("self")));
+
+		auto* InSelfProt = PBuilder.AddArrayCall(TEXT("Array_Contains"));
+		PBuilder.Connect(PBuilder.Pin(PBuilder.AddGetSelfVar(TEXT("ProtectedPlayers")), TEXT("ProtectedPlayers")), InSelfProt->GetTargetArrayPin());
+		InSelfProt->NotifyPinConnectionListChanged(InSelfProt->GetTargetArrayPin());
+		PBuilder.Connect(PBuilder.Pin(EvGrantFallProt, TEXT("TargetPlayer")), PBuilder.Pin(InSelfProt, TEXT("ItemToFind")));
+
+		auto* OrProt1 = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("BooleanOR"));
+		PBuilder.Connect(PBuilder.Pin(CanTakeNow, TEXT("ReturnValue")), PBuilder.Pin(OrProt1, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(InSelfProt, TEXT("ReturnValue")), PBuilder.Pin(OrProt1, TEXT("B")));
+		auto* OrProt2 = PBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("BooleanOR"));
+		PBuilder.Connect(PBuilder.Pin(OrProt1, TEXT("ReturnValue")), PBuilder.Pin(OrProt2, TEXT("A")));
+		PBuilder.Connect(PBuilder.Pin(RemoveFromLink, TEXT("ReturnValue")), PBuilder.Pin(OrProt2, TEXT("B")));
+
+		auto* BrShouldProt = PBuilder.AddBranch();
+		PBuilder.Connect(PBuilder.Pin(BrHealthG, TEXT("then")), PBuilder.ExecIn(BrShouldProt));
+		PBuilder.Connect(PBuilder.Pin(OrProt2, TEXT("ReturnValue")), PBuilder.Pin(BrShouldProt, TEXT("Condition")));
+
+		// 仅当不是外部沙盒无敌时：SetCanTakeDamage(false) + AddUnique + K2_SetTimer(EndFallProtection)
+		PBuilder.StepX();
+		auto* DisableDmg = PBuilder.AddCall(ClsHealthBase, TEXT("SetCanTakeDamage"));
+		PBuilder.Connect(PBuilder.Pin(BrShouldProt, TEXT("then")), PBuilder.ExecIn(DisableDmg));
+		PBuilder.Connect(PBuilder.Pin(GetHealthG, TEXT("HealthComponent")), PBuilder.Pin(DisableDmg, TEXT("self")));
+		PBuilder.Pin(DisableDmg, TEXT("canTakeDamage"))->DefaultValue = TEXT("false");
+
+		PBuilder.StepX();
+		auto* AddUniqueProt = PBuilder.AddArrayCall(TEXT("Array_AddUnique"));
+		PBuilder.LinkExec(DisableDmg, AddUniqueProt);
+		PBuilder.Connect(PBuilder.Pin(PBuilder.AddGetSelfVar(TEXT("ProtectedPlayers")), TEXT("ProtectedPlayers")), AddUniqueProt->GetTargetArrayPin());
+		AddUniqueProt->NotifyPinConnectionListChanged(AddUniqueProt->GetTargetArrayPin());
+		PBuilder.Connect(PBuilder.Pin(EvGrantFallProt, TEXT("TargetPlayer")), PBuilder.Pin(AddUniqueProt, TEXT("NewItem")));
+
+		PBuilder.StepX();
+		auto* SetProtTimer = PBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("K2_SetTimer"));
+		PBuilder.LinkExec(AddUniqueProt, SetProtTimer);
+		PBuilder.Connect(PBuilder.Pin(PBuilder.AddSelf(), TEXT("self")), PBuilder.Pin(SetProtTimer, TEXT("Object")));
+		PBuilder.Pin(SetProtTimer, TEXT("FunctionName"))->DefaultValue = TEXT("EndFallProtection");
+		PBuilder.Connect(PBuilder.Pin(PBuilder.AddGetSelfVar(TEXT("FallImmunityDuration")), TEXT("FallImmunityDuration")), PBuilder.Pin(SetProtTimer, TEXT("Time")));
+		PBuilder.Pin(SetProtTimer, TEXT("bLooping"))->DefaultValue = TEXT("false");
+
+		// 7. Overlap Teleport（权威服务器执行：防抖冷却 + 动量守恒传送 + 穿门缓冲保护 + 广播特效音效）
 		PBuilder.SetPos(0, 120);
 		auto* EvOverlap = PBuilder.AddEvent(AActor::StaticClass(), TEXT("ReceiveActorBeginOverlap"));
 
@@ -984,6 +1431,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 
 		// 计算出口位置 = ExitLoc + ExitNormal * PortalExitOffset + (0, 0, Max(0, ExitNormal.Z) * 55)
 		PBuilder.StepX();
+		auto* GetEnterLoc = PBuilder.AddCall(AActor::StaticClass(), TEXT("K2_GetActorLocation"));
 		auto* GetExitLoc = PBuilder.AddCall(AActor::StaticClass(), TEXT("K2_GetActorLocation"));
 		PBuilder.Connect(PBuilder.Pin(GetLinked2, TEXT("LinkedPortal")), PBuilder.Pin(GetExitLoc, TEXT("self")));
 
@@ -1034,7 +1482,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		PBuilder.Connect(PBuilder.Pin(GetExitFwd, TEXT("ReturnValue")), PBuilder.Pin(ExitVel, TEXT("A")));
 		PBuilder.Connect(PBuilder.Pin(ClampSpeed, TEXT("ReturnValue")), PBuilder.Pin(ExitVel, TEXT("B")));
 
-		// 执行传送与 LaunchCharacter
+		// 执行传送 + LaunchCharacter + 授予穿门摔落缓冲保护 + 广播音效粒子
 		PBuilder.StepX();
 		auto* SetLoc = PBuilder.AddCall(AActor::StaticClass(), TEXT("K2_SetActorLocation"));
 		PBuilder.LinkExec(SetLinkTime, SetLoc);
@@ -1050,6 +1498,17 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		PBuilder.Connect(PBuilder.Pin(ExitVel, TEXT("ReturnValue")), PBuilder.Pin(Launch, TEXT("LaunchVelocity")));
 		PBuilder.Pin(Launch, TEXT("bXYOverride"))->DefaultValue = TEXT("true");
 		PBuilder.Pin(Launch, TEXT("bZOverride"))->DefaultValue = TEXT("true");
+
+		PBuilder.StepX();
+		auto* CallGrantProt = PBuilder.AddSelfCall(TEXT("GrantFallProtection"));
+		PBuilder.LinkExec(Launch, CallGrantProt);
+		PBuilder.Connect(CastPlayer->GetCastResultPin(), PBuilder.Pin(CallGrantProt, TEXT("TargetPlayer")));
+
+		PBuilder.StepX();
+		auto* CallTeleFX = PBuilder.AddSelfCall(TEXT("Multicast_OnTeleportFX"));
+		PBuilder.LinkExec(CallGrantProt, CallTeleFX);
+		PBuilder.Connect(PBuilder.Pin(GetEnterLoc, TEXT("ReturnValue")), PBuilder.Pin(CallTeleFX, TEXT("EnterLoc")));
+		PBuilder.Connect(PBuilder.Pin(AddLocFinal, TEXT("ReturnValue")), PBuilder.Pin(CallTeleFX, TEXT("ExitLoc")));
 	}
 
 	if (!CompileAndVerifyBlueprint(BP_Portal, PBuilder.ErrorCount))
@@ -1058,7 +1517,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	}
 
 	// =========================================================================
-	// 5. 构建 BP_PortalGunController (AActor，Owner = 侦查兵 PlayerCharacter)
+	// 6. 构建 BP_PortalGunController (修正枪身朝向与切枪显隐、发射音效特效、同步 v0.2 配表)
 	// =========================================================================
 	UBlueprint* BP_Ctrl = CreateCleanBlueprint(TEXT("/Game/CrossGameArsenal/Blueprints/BP_PortalGunController"), TEXT("BP_PortalGunController"), AActor::StaticClass());
 	if (!BP_Ctrl)
@@ -1069,6 +1528,8 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	{
 		CDO->SetReplicates(true);
 		CDO->bAlwaysRelevant = true;
+		CDO->PrimaryActorTick.bCanEverTick = true;
+		CDO->PrimaryActorTick.bStartWithTickEnabled = true;
 	}
 
 	// SCS 组件：Root -> FP_PortalGunMesh (OnlyOwnerSee), TP_PortalGunMesh (OwnerNoSee)
@@ -1108,21 +1569,24 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	CBuilder.AddMemberVar(TEXT("bGunEquipped"), PinBool(), TEXT("false"));
 	CBuilder.AddMemberVar(TEXT("bVisualsSetup"), PinBool(), TEXT("false"));
 	CBuilder.AddMemberVar(TEXT("LastFireTime"), PinFloat(), TEXT("-10.0"));
-	CBuilder.AddMemberVar(TEXT("MaxFireRange"), PinFloat(), TEXT("8000.0"));
+	CBuilder.AddMemberVar(TEXT("MaxFireRange"), PinFloat(), TEXT("10000.0"));
 	CBuilder.AddMemberVar(TEXT("FireCooldown"), PinFloat(), TEXT("0.25"));
-	CBuilder.AddMemberVar(TEXT("PortalExitOffset"), PinFloat(), TEXT("115.0"));
+	CBuilder.AddMemberVar(TEXT("PortalExitOffset"), PinFloat(), TEXT("135.0"));
 	CBuilder.AddMemberVar(TEXT("MomentumMultiplier"), PinFloat(), TEXT("1.15"));
 	CBuilder.AddMemberVar(TEXT("MinExitSpeed"), PinFloat(), TEXT("650.0"));
 	CBuilder.AddMemberVar(TEXT("MaxExitSpeed"), PinFloat(), TEXT("2800.0"));
-	CBuilder.AddMemberVar(TEXT("TeleportCooldown"), PinFloat(), TEXT("0.35"));
-	CBuilder.AddMemberVar(TEXT("FP_Offset"), PinVector(), TEXT("12.0,4.0,-4.0"));
-	CBuilder.AddMemberVar(TEXT("FP_Rotation"), PinRotator(), TEXT("0.0,0.0,0.0"));
-	CBuilder.AddMemberVar(TEXT("FP_Scale"), PinFloat(), TEXT("1.0"));
+	CBuilder.AddMemberVar(TEXT("TeleportCooldown"), PinFloat(), TEXT("0.60"));
+	CBuilder.AddMemberVar(TEXT("FallImmunityDuration"), PinFloat(), TEXT("4.0"));
+	CBuilder.AddMemberVar(TEXT("PortalScale"), PinFloat(), TEXT("1.75"));
+	CBuilder.AddMemberVar(TEXT("EnableSceneCapture"), PinBool(), TEXT("true"));
+	CBuilder.AddMemberVar(TEXT("FP_Offset"), PinVector(), TEXT("0.0,-2.0,7.0"));
+	CBuilder.AddMemberVar(TEXT("FP_Rotation"), PinRotator(), TEXT("0.0,90.0,0.0"));
+	CBuilder.AddMemberVar(TEXT("FP_Scale"), PinFloat(), TEXT("0.85"));
 
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP_Ctrl);
 	FKismetEditorUtilities::CompileBlueprint(BP_Ctrl, EBlueprintCompileOptions::SkipGarbageCollection);
 
-	// 函数 LoadConfigFromTable()：从 DT_PortalGunConfig["Default"] 读取全部配表参数
+	// 函数 LoadConfigFromTable()：从 DT_PortalGunConfig["Default"] 读取全部 13 项配表参数
 	{
 		UK2Node_FunctionEntry* Entry = nullptr;
 		UEdGraph* G = AddFunctionGraphWithEntry(BP_Ctrl, TEXT("LoadConfigFromTable"), Entry);
@@ -1138,7 +1602,8 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		const TArray<FName> Fields = {
 			TEXT("MaxFireRange"), TEXT("FireCooldown"), TEXT("PortalExitOffset"),
 			TEXT("MomentumMultiplier"), TEXT("MinExitSpeed"), TEXT("MaxExitSpeed"),
-			TEXT("TeleportCooldown"), TEXT("FP_Offset"), TEXT("FP_Rotation"), TEXT("FP_Scale"),
+			TEXT("TeleportCooldown"), TEXT("FallImmunityDuration"), TEXT("PortalScale"),
+			TEXT("EnableSceneCapture"), TEXT("FP_Offset"), TEXT("FP_Rotation"), TEXT("FP_Scale"),
 		};
 		UEdGraphPin* LastExec = FB.Pin(GetRow, TEXT("Row Found"));
 		for (FName Field : Fields)
@@ -1153,6 +1618,8 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	}
 
 	// 函数 HandleEquipped() / HandleUnequipped()
+	// 关键修复：使用 SetRenderInMainPass(false)+SetCastShadow(false) 永久隐去原版钩爪模型，
+	// 绝不与 DRG 的 FPMesh->SetVisibility 冲突，同时显式设置 FP/TP_PortalGunMesh 的 Visibility 与 HiddenInGame！
 	auto BuildEquipToggleFunc = [&](FName FuncName, bool bEquip)
 	{
 		UK2Node_FunctionEntry* Entry = nullptr;
@@ -1164,30 +1631,60 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		FB.Pin(SetFlag, TEXT("bGunEquipped"))->DefaultValue = bEquip ? TEXT("true") : TEXT("false");
 		FB.LinkExec(Entry, SetFlag);
 
-		// 强制保持原版钩爪模型隐藏，并切换 Low-Poly 传送门枪显隐
+		// 永久关闭原版钩爪 FPMesh / TPMesh 主通道渲染与阴影（保持骨骼动画与子组件挂载链路完好！）
 		FB.StepX();
 		auto* GetGun = FB.AddGetSelfVar(TEXT("OwnerGun"));
 		auto* GetFPVanilla = FB.AddGetExtVar(ClsGrappleGun, TEXT("FPMesh"));
 		FB.Connect(FB.Pin(GetGun, TEXT("OwnerGun")), FB.Pin(GetFPVanilla, TEXT("self")));
-		auto* HideVanilla = FB.AddCall(USceneComponent::StaticClass(), TEXT("SetVisibility"));
-		FB.LinkExec(SetFlag, HideVanilla);
-		FB.Connect(FB.Pin(GetFPVanilla, TEXT("FPMesh")), FB.Pin(HideVanilla, TEXT("self")));
-		FB.Pin(HideVanilla, TEXT("bNewVisibility"))->DefaultValue = TEXT("false");
-		FB.Pin(HideVanilla, TEXT("bPropagateToChildren"))->DefaultValue = TEXT("false");
+		auto* HideFPPass = FB.AddCall(UPrimitiveComponent::StaticClass(), TEXT("SetRenderInMainPass"));
+		FB.LinkExec(SetFlag, HideFPPass);
+		FB.Connect(FB.Pin(GetFPVanilla, TEXT("FPMesh")), FB.Pin(HideFPPass, TEXT("self")));
+		FB.Pin(HideFPPass, TEXT("bValue"))->DefaultValue = TEXT("false");
 
 		FB.StepX();
+		auto* HideFPShadow = FB.AddCall(UPrimitiveComponent::StaticClass(), TEXT("SetCastShadow"));
+		FB.LinkExec(HideFPPass, HideFPShadow);
+		FB.Connect(FB.Pin(GetFPVanilla, TEXT("FPMesh")), FB.Pin(HideFPShadow, TEXT("self")));
+		FB.Pin(HideFPShadow, TEXT("NewCastShadow"))->DefaultValue = TEXT("false");
+
+		FB.StepX();
+		auto* GetTPVanilla = FB.AddGetExtVar(ClsGrappleGun, TEXT("TPMesh"));
+		FB.Connect(FB.Pin(GetGun, TEXT("OwnerGun")), FB.Pin(GetTPVanilla, TEXT("self")));
+		auto* HideTPPass = FB.AddCall(UPrimitiveComponent::StaticClass(), TEXT("SetRenderInMainPass"));
+		FB.LinkExec(HideFPShadow, HideTPPass);
+		FB.Connect(FB.Pin(GetTPVanilla, TEXT("TPMesh")), FB.Pin(HideTPPass, TEXT("self")));
+		FB.Pin(HideTPPass, TEXT("bValue"))->DefaultValue = TEXT("false");
+
+		// 显式控制 FP_PortalGunMesh 与 TP_PortalGunMesh 的 Visibility + HiddenInGame
+		FB.StepX();
+		auto* GetFPMeshSelf = FB.AddGetSelfVar(TEXT("FP_PortalGunMesh"));
 		auto* SetFPVis = FB.AddCall(USceneComponent::StaticClass(), TEXT("SetVisibility"));
-		FB.LinkExec(HideVanilla, SetFPVis);
-		FB.Connect(FB.Pin(FB.AddGetSelfVar(TEXT("FP_PortalGunMesh")), TEXT("FP_PortalGunMesh")), FB.Pin(SetFPVis, TEXT("self")));
+		FB.LinkExec(HideTPPass, SetFPVis);
+		FB.Connect(FB.Pin(GetFPMeshSelf, TEXT("FP_PortalGunMesh")), FB.Pin(SetFPVis, TEXT("self")));
 		FB.Pin(SetFPVis, TEXT("bNewVisibility"))->DefaultValue = bEquip ? TEXT("true") : TEXT("false");
 		FB.Pin(SetFPVis, TEXT("bPropagateToChildren"))->DefaultValue = TEXT("true");
 
 		FB.StepX();
+		auto* SetFPHid = FB.AddCall(USceneComponent::StaticClass(), TEXT("SetHiddenInGame"));
+		FB.LinkExec(SetFPVis, SetFPHid);
+		FB.Connect(FB.Pin(GetFPMeshSelf, TEXT("FP_PortalGunMesh")), FB.Pin(SetFPHid, TEXT("self")));
+		FB.Pin(SetFPHid, TEXT("NewHidden"))->DefaultValue = bEquip ? TEXT("false") : TEXT("true");
+		FB.Pin(SetFPHid, TEXT("bPropagateToChildren"))->DefaultValue = TEXT("true");
+
+		FB.StepX();
+		auto* GetTPMeshSelf = FB.AddGetSelfVar(TEXT("TP_PortalGunMesh"));
 		auto* SetTPVis = FB.AddCall(USceneComponent::StaticClass(), TEXT("SetVisibility"));
-		FB.LinkExec(SetFPVis, SetTPVis);
-		FB.Connect(FB.Pin(FB.AddGetSelfVar(TEXT("TP_PortalGunMesh")), TEXT("TP_PortalGunMesh")), FB.Pin(SetTPVis, TEXT("self")));
+		FB.LinkExec(SetFPHid, SetTPVis);
+		FB.Connect(FB.Pin(GetTPMeshSelf, TEXT("TP_PortalGunMesh")), FB.Pin(SetTPVis, TEXT("self")));
 		FB.Pin(SetTPVis, TEXT("bNewVisibility"))->DefaultValue = bEquip ? TEXT("true") : TEXT("false");
 		FB.Pin(SetTPVis, TEXT("bPropagateToChildren"))->DefaultValue = TEXT("true");
+
+		FB.StepX();
+		auto* SetTPHid = FB.AddCall(USceneComponent::StaticClass(), TEXT("SetHiddenInGame"));
+		FB.LinkExec(SetTPVis, SetTPHid);
+		FB.Connect(FB.Pin(GetTPMeshSelf, TEXT("TP_PortalGunMesh")), FB.Pin(SetTPHid, TEXT("self")));
+		FB.Pin(SetTPHid, TEXT("NewHidden"))->DefaultValue = bEquip ? TEXT("false") : TEXT("true");
+		FB.Pin(SetTPHid, TEXT("bPropagateToChildren"))->DefaultValue = TEXT("true");
 
 		// 仅对本地控制玩家开关 Input
 		FB.StepX();
@@ -1195,7 +1692,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		auto* IsLocal = FB.AddCall(APawn::StaticClass(), TEXT("IsLocallyControlled"));
 		FB.Connect(FB.Pin(GetChar, TEXT("OwnerChar")), FB.Pin(IsLocal, TEXT("self")));
 		auto* BrLocal = FB.AddBranch();
-		FB.LinkExec(SetTPVis, BrLocal);
+		FB.LinkExec(SetTPHid, BrLocal);
 		FB.Connect(FB.Pin(IsLocal, TEXT("ReturnValue")), FB.Pin(BrLocal, TEXT("Condition")));
 
 		FB.StepX();
@@ -1215,15 +1712,18 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	BuildEquipToggleFunc(TEXT("HandleEquipped"), true);
 	BuildEquipToggleFunc(TEXT("HandleUnequipped"), false);
 
-	// 供 OnEqipped / OnUnEquipped 绑定的 CustomEvents + InitPortalGun (在 EventGraph 中实现，支持委托绑定)
+	// BP_PortalGunController EventGraph
 	{
-		// 先编译一次以便后续 AddSelfCall 识别新定义的自定义事件与参数签名
 		auto* EvInit = CBuilder.AddCustomEvent(TEXT("InitPortalGun"));
 		CBuilder.SetPos(0, 460);
 		auto* EvMulti = CBuilder.AddCustomEvent(
 			TEXT("Multicast_OnPortalFired"),
 			FUNC_Net | FUNC_NetMulticast,
-			{{TEXT("bIsOrange"), PinBool()}});
+			{
+				{TEXT("bIsOrange"), PinBool()},
+				{TEXT("PortalLoc"), PinVector()},
+				{TEXT("PortalRot"), PinRotator()},
+			});
 		CBuilder.SetPos(0, 820);
 		auto* EvSrvFire = CBuilder.AddCustomEvent(
 			TEXT("Server_FirePortal"),
@@ -1237,7 +1737,11 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		auto* EvLinkAndNotify = CBuilder.AddCustomEvent(
 			TEXT("Internal_LinkAndNotify"),
 			0,
-			{{TEXT("bIsOrange"), PinBool()}});
+			{
+				{TEXT("bIsOrange"), PinBool()},
+				{TEXT("PortalLoc"), PinVector()},
+				{TEXT("PortalRot"), PinRotator()},
+			});
 		CBuilder.SetPos(0, 1520);
 		auto* EvClear = CBuilder.AddCustomEvent(TEXT("Server_ClearPortals"), FUNC_Net | FUNC_NetServer | FUNC_NetReliable);
 		auto* EvClearOrange = CBuilder.AddCustomEvent(TEXT("Internal_ClearOrange"));
@@ -1245,10 +1749,8 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP_Ctrl);
 		FKismetEditorUtilities::CompileBlueprint(BP_Ctrl, EBlueprintCompileOptions::SkipGarbageCollection);
 
-		// CustomEvent: InitPortalGun 主体
+		// 1. CustomEvent: InitPortalGun
 		CBuilder.SetPos(0, 0);
-
-		// Guard: IsValid(OwnerChar) && IsValid(OwnerGun) && !bVisualsSetup
 		CBuilder.StepX();
 		auto* ValidChar = CBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
 		CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("OwnerChar")), TEXT("OwnerChar")), CBuilder.Pin(ValidChar, TEXT("Object")));
@@ -1289,30 +1791,40 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		CBuilder.Connect(CBuilder.Pin(GetGun, TEXT("OwnerGun")), CBuilder.Pin(SetMaxDist, TEXT("self")));
 		CBuilder.Pin(SetMaxDist, TEXT("MaxDistance"))->DefaultValue = TEXT("0.0");
 
-		// 隐藏原版 FPMesh/TPMesh（不隐藏子组件）
+		// 永久屏蔽原版钩爪 FPMesh / TPMesh 的主通道渲染（绝不触碰 FPMesh.SetVisibility！）
 		CBuilder.StepX();
 		auto* GetFPMesh = CBuilder.AddGetExtVar(ClsGrappleGun, TEXT("FPMesh"));
 		CBuilder.Connect(CBuilder.Pin(GetGun, TEXT("OwnerGun")), CBuilder.Pin(GetFPMesh, TEXT("self")));
-		auto* HideFP = CBuilder.AddCall(USceneComponent::StaticClass(), TEXT("SetVisibility"));
-		CBuilder.LinkExec(SetMaxDist, HideFP);
-		CBuilder.Connect(CBuilder.Pin(GetFPMesh, TEXT("FPMesh")), CBuilder.Pin(HideFP, TEXT("self")));
-		CBuilder.Pin(HideFP, TEXT("bNewVisibility"))->DefaultValue = TEXT("false");
-		CBuilder.Pin(HideFP, TEXT("bPropagateToChildren"))->DefaultValue = TEXT("false");
+		auto* HideFPPass = CBuilder.AddCall(UPrimitiveComponent::StaticClass(), TEXT("SetRenderInMainPass"));
+		CBuilder.LinkExec(SetMaxDist, HideFPPass);
+		CBuilder.Connect(CBuilder.Pin(GetFPMesh, TEXT("FPMesh")), CBuilder.Pin(HideFPPass, TEXT("self")));
+		CBuilder.Pin(HideFPPass, TEXT("bValue"))->DefaultValue = TEXT("false");
+
+		CBuilder.StepX();
+		auto* HideFPShad = CBuilder.AddCall(UPrimitiveComponent::StaticClass(), TEXT("SetCastShadow"));
+		CBuilder.LinkExec(HideFPPass, HideFPShad);
+		CBuilder.Connect(CBuilder.Pin(GetFPMesh, TEXT("FPMesh")), CBuilder.Pin(HideFPShad, TEXT("self")));
+		CBuilder.Pin(HideFPShad, TEXT("NewCastShadow"))->DefaultValue = TEXT("false");
 
 		CBuilder.StepX();
 		auto* GetTPMesh = CBuilder.AddGetExtVar(ClsGrappleGun, TEXT("TPMesh"));
 		CBuilder.Connect(CBuilder.Pin(GetGun, TEXT("OwnerGun")), CBuilder.Pin(GetTPMesh, TEXT("self")));
-		auto* HideTP = CBuilder.AddCall(USceneComponent::StaticClass(), TEXT("SetVisibility"));
-		CBuilder.LinkExec(HideFP, HideTP);
-		CBuilder.Connect(CBuilder.Pin(GetTPMesh, TEXT("TPMesh")), CBuilder.Pin(HideTP, TEXT("self")));
-		CBuilder.Pin(HideTP, TEXT("bNewVisibility"))->DefaultValue = TEXT("false");
-		CBuilder.Pin(HideTP, TEXT("bPropagateToChildren"))->DefaultValue = TEXT("false");
+		auto* HideTPPass = CBuilder.AddCall(UPrimitiveComponent::StaticClass(), TEXT("SetRenderInMainPass"));
+		CBuilder.LinkExec(HideFPShad, HideTPPass);
+		CBuilder.Connect(CBuilder.Pin(GetTPMesh, TEXT("TPMesh")), CBuilder.Pin(HideTPPass, TEXT("self")));
+		CBuilder.Pin(HideTPPass, TEXT("bValue"))->DefaultValue = TEXT("false");
 
-		// Attach FP_PortalGunMesh -> OwnerGun->FPMesh + 应用配表偏移/旋转/缩放
+		CBuilder.StepX();
+		auto* HideTPShad = CBuilder.AddCall(UPrimitiveComponent::StaticClass(), TEXT("SetCastShadow"));
+		CBuilder.LinkExec(HideTPPass, HideTPShad);
+		CBuilder.Connect(CBuilder.Pin(GetTPMesh, TEXT("TPMesh")), CBuilder.Pin(HideTPShad, TEXT("self")));
+		CBuilder.Pin(HideTPShad, TEXT("NewCastShadow"))->DefaultValue = TEXT("false");
+
+		// Attach FP_PortalGunMesh -> OwnerGun->FPMesh 并应用配表偏移/Yaw+90°旋转/缩放
 		CBuilder.StepX();
 		auto* GetFPPortal = CBuilder.AddGetSelfVar(TEXT("FP_PortalGunMesh"));
 		auto* AttachFP = CBuilder.AddCall(USceneComponent::StaticClass(), TEXT("K2_AttachToComponent"));
-		CBuilder.LinkExec(HideTP, AttachFP);
+		CBuilder.LinkExec(HideTPShad, AttachFP);
 		CBuilder.Connect(CBuilder.Pin(GetFPPortal, TEXT("FP_PortalGunMesh")), CBuilder.Pin(AttachFP, TEXT("self")));
 		CBuilder.Connect(CBuilder.Pin(GetFPMesh, TEXT("FPMesh")), CBuilder.Pin(AttachFP, TEXT("Parent")));
 		CBuilder.Pin(AttachFP, TEXT("LocationRule"))->DefaultValue = TEXT("KeepRelative");
@@ -1348,7 +1860,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		CBuilder.LinkExec(MakeCoreMID, SetCoreMID);
 		CBuilder.Connect(CBuilder.Pin(MakeCoreMID, TEXT("ReturnValue")), CBuilder.Pin(SetCoreMID, TEXT("CoreMID")));
 
-		// Attach TP_PortalGunMesh -> OwnerGun->TPMesh
+		// Attach TP_PortalGunMesh -> OwnerGun->TPMesh 并同步应用相同朝向/偏移/缩放（修正第三人称横置）
 		CBuilder.StepX();
 		auto* GetTPPortal = CBuilder.AddGetSelfVar(TEXT("TP_PortalGunMesh"));
 		auto* AttachTP = CBuilder.AddCall(USceneComponent::StaticClass(), TEXT("K2_AttachToComponent"));
@@ -1359,17 +1871,29 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		CBuilder.Pin(AttachTP, TEXT("RotationRule"))->DefaultValue = TEXT("KeepRelative");
 		CBuilder.Pin(AttachTP, TEXT("ScaleRule"))->DefaultValue = TEXT("KeepRelative");
 
-		// 绑定 OwnerGun->OnEqipped & OnUnEquipped（注意 DRG 原版拼写 OnEqipped）
+		CBuilder.StepX();
+		auto* SetTPRel = CBuilder.AddCall(USceneComponent::StaticClass(), TEXT("K2_SetRelativeLocationAndRotation"));
+		CBuilder.LinkExec(AttachTP, SetTPRel);
+		CBuilder.Connect(CBuilder.Pin(GetTPPortal, TEXT("TP_PortalGunMesh")), CBuilder.Pin(SetTPRel, TEXT("self")));
+		CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("FP_Offset")), TEXT("FP_Offset")), CBuilder.Pin(SetTPRel, TEXT("NewLocation")));
+		CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("FP_Rotation")), TEXT("FP_Rotation")), CBuilder.Pin(SetTPRel, TEXT("NewRotation")));
+
+		CBuilder.StepX();
+		auto* SetTPScale = CBuilder.AddCall(USceneComponent::StaticClass(), TEXT("SetRelativeScale3D"));
+		CBuilder.LinkExec(SetTPRel, SetTPScale);
+		CBuilder.Connect(CBuilder.Pin(GetTPPortal, TEXT("TP_PortalGunMesh")), CBuilder.Pin(SetTPScale, TEXT("self")));
+		CBuilder.Connect(CBuilder.Pin(MakeScaleV, TEXT("ReturnValue")), CBuilder.Pin(SetTPScale, TEXT("NewScale3D")));
+
+		// 绑定 OwnerGun->OnEqipped & OnUnEquipped（保留零延迟委托响应）
 		CBuilder.StepX();
 		FMulticastDelegateProperty* EqProp = nullptr;
 		auto* BindEq = CBuilder.AddDelegateBind(ClsGrappleGun, TEXT("OnEqipped"), EqProp);
-		CBuilder.LinkExec(AttachTP, BindEq);
+		CBuilder.LinkExec(SetTPScale, BindEq);
 		CBuilder.Connect(CBuilder.Pin(GetGun, TEXT("OwnerGun")), CBuilder.Pin(BindEq, TEXT("self")));
 		if (auto* EvEq = CBuilder.AddCustomEventFromDelegate(TEXT("OnGunEquippedEvent"), EqProp))
 		{
 			CBuilder.Connect(CBuilder.Pin(EvEq, TEXT("OutputDelegate")), BindEq->GetDelegatePin());
-			auto* CallH = CBuilder.AddSelfCall(TEXT("HandleEquipped"));
-			CBuilder.LinkExec(EvEq, CallH);
+			CBuilder.LinkExec(EvEq, CBuilder.AddSelfCall(TEXT("HandleEquipped")));
 		}
 
 		CBuilder.StepX();
@@ -1380,36 +1904,139 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		if (auto* EvUnEq = CBuilder.AddCustomEventFromDelegate(TEXT("OnGunUnequippedEvent"), UnEqProp))
 		{
 			CBuilder.Connect(CBuilder.Pin(EvUnEq, TEXT("OutputDelegate")), BindUnEq->GetDelegatePin());
-			auto* CallU = CBuilder.AddSelfCall(TEXT("HandleUnequipped"));
-			CBuilder.LinkExec(EvUnEq, CallU);
+			CBuilder.LinkExec(EvUnEq, CBuilder.AddSelfCall(TEXT("HandleUnequipped")));
 		}
 
-		// 若绑定瞬间玩家已拿着钩爪枪，立即同步切枪状态
+		// 初始化立即按实际持枪状态同步一次
 		CBuilder.StepX();
-		auto* GetIsEq = CBuilder.AddGetExtVar(ClsGrappleGun, TEXT("IsEquipped"));
-		CBuilder.Connect(CBuilder.Pin(GetGun, TEXT("OwnerGun")), CBuilder.Pin(GetIsEq, TEXT("self")));
+		auto* GetInvInit = CBuilder.AddGetExtVar(ClsPlayerChar, TEXT("InventoryComponent"));
+		CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("OwnerChar")), TEXT("OwnerChar")), CBuilder.Pin(GetInvInit, TEXT("self")));
+		auto* GetEqItemInit = CBuilder.AddCall(ClsInventory, TEXT("GetEquippedItem"));
+		CBuilder.Connect(CBuilder.Pin(GetInvInit, TEXT("InventoryComponent")), CBuilder.Pin(GetEqItemInit, TEXT("self")));
+		auto* EqInitNow = CBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"));
+		CBuilder.Connect(CBuilder.Pin(GetEqItemInit, TEXT("ReturnValue")), CBuilder.Pin(EqInitNow, TEXT("A")));
+		CBuilder.Connect(CBuilder.Pin(GetGun, TEXT("OwnerGun")), CBuilder.Pin(EqInitNow, TEXT("B")));
 		auto* BrEq = CBuilder.AddBranch();
 		CBuilder.LinkExec(BindUnEq, BrEq);
-		CBuilder.Connect(CBuilder.Pin(GetIsEq, TEXT("IsEquipped")), CBuilder.Pin(BrEq, TEXT("Condition")));
+		CBuilder.Connect(CBuilder.Pin(EqInitNow, TEXT("ReturnValue")), CBuilder.Pin(BrEq, TEXT("Condition")));
 		CBuilder.StepX();
-		auto* CallNowEq = CBuilder.AddSelfCall(TEXT("HandleEquipped"));
-		auto* CallNowUnEq = CBuilder.AddSelfCall(TEXT("HandleUnequipped"));
-		CBuilder.Connect(CBuilder.Pin(BrEq, TEXT("then")), CBuilder.ExecIn(CallNowEq));
-		CBuilder.Connect(CBuilder.Pin(BrEq, TEXT("else")), CBuilder.ExecIn(CallNowUnEq));
+		CBuilder.Connect(CBuilder.Pin(BrEq, TEXT("then")), CBuilder.ExecIn(CBuilder.AddSelfCall(TEXT("HandleEquipped"))));
+		CBuilder.Connect(CBuilder.Pin(BrEq, TEXT("else")), CBuilder.ExecIn(CBuilder.AddSelfCall(TEXT("HandleUnequipped"))));
 
-		// BeginPlay -> InitPortalGun
-		CBuilder.SetPos(0, -240);
+		// 2. BeginPlay -> InitPortalGun
+		CBuilder.SetPos(0, -260);
 		auto* EvBegin = CBuilder.AddEvent(AActor::StaticClass(), TEXT("ReceiveBeginPlay"));
 		CBuilder.StepX();
 		CBuilder.LinkExec(EvBegin, CBuilder.AddSelfCall(TEXT("InitPortalGun")));
 
-		// Multicast_OnPortalFired(bool bIsOrange) -> 更新枪身发光核心色
+		// 3. ReceiveTick -> 100% 防丢失切枪状态守护（O(1) 指针比对 + DRG 强行隐藏后自动自愈！）
+		CBuilder.SetPos(0, -680);
+		auto* EvCtrlTick = CBuilder.AddEvent(AActor::StaticClass(), TEXT("ReceiveTick"));
+		CBuilder.StepX();
+		auto* BrSetupTick = CBuilder.AddBranch();
+		CBuilder.LinkExec(EvCtrlTick, BrSetupTick);
+		CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("bVisualsSetup")), TEXT("bVisualsSetup")), CBuilder.Pin(BrSetupTick, TEXT("Condition")));
+
+		CBuilder.StepX();
+		auto* GetCharTick = CBuilder.AddGetSelfVar(TEXT("OwnerChar"));
+		auto* GetGunTick = CBuilder.AddGetSelfVar(TEXT("OwnerGun"));
+		auto* VCharTick = CBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
+		CBuilder.Connect(CBuilder.Pin(GetCharTick, TEXT("OwnerChar")), CBuilder.Pin(VCharTick, TEXT("Object")));
+		auto* VGunTick = CBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
+		CBuilder.Connect(CBuilder.Pin(GetGunTick, TEXT("OwnerGun")), CBuilder.Pin(VGunTick, TEXT("Object")));
+		auto* AndTickV = CBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("BooleanAND"));
+		CBuilder.Connect(CBuilder.Pin(VCharTick, TEXT("ReturnValue")), CBuilder.Pin(AndTickV, TEXT("A")));
+		CBuilder.Connect(CBuilder.Pin(VGunTick, TEXT("ReturnValue")), CBuilder.Pin(AndTickV, TEXT("B")));
+		auto* BrValidTick = CBuilder.AddBranch();
+		CBuilder.Connect(CBuilder.Pin(BrSetupTick, TEXT("then")), CBuilder.ExecIn(BrValidTick));
+		CBuilder.Connect(CBuilder.Pin(AndTickV, TEXT("ReturnValue")), CBuilder.Pin(BrValidTick, TEXT("Condition")));
+
+		CBuilder.StepX();
+		auto* GetInvTick = CBuilder.AddGetExtVar(ClsPlayerChar, TEXT("InventoryComponent"));
+		CBuilder.Connect(CBuilder.Pin(GetCharTick, TEXT("OwnerChar")), CBuilder.Pin(GetInvTick, TEXT("self")));
+		auto* GetEqTick = CBuilder.AddCall(ClsInventory, TEXT("GetEquippedItem"));
+		CBuilder.Connect(CBuilder.Pin(GetInvTick, TEXT("InventoryComponent")), CBuilder.Pin(GetEqTick, TEXT("self")));
+		auto* NowEqTick = CBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("EqualEqual_ObjectObject"));
+		CBuilder.Connect(CBuilder.Pin(GetEqTick, TEXT("ReturnValue")), CBuilder.Pin(NowEqTick, TEXT("A")));
+		CBuilder.Connect(CBuilder.Pin(GetGunTick, TEXT("OwnerGun")), CBuilder.Pin(NowEqTick, TEXT("B")));
+
+		auto* GetPrevEq = CBuilder.AddGetSelfVar(TEXT("bGunEquipped"));
+		auto* StateChanged = CBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("NotEqual_BoolBool"));
+		CBuilder.Connect(CBuilder.Pin(NowEqTick, TEXT("ReturnValue")), CBuilder.Pin(StateChanged, TEXT("A")));
+		CBuilder.Connect(CBuilder.Pin(GetPrevEq, TEXT("bGunEquipped")), CBuilder.Pin(StateChanged, TEXT("B")));
+
+		auto* BrChanged = CBuilder.AddBranch();
+		CBuilder.Connect(CBuilder.Pin(BrValidTick, TEXT("then")), CBuilder.ExecIn(BrChanged));
+		CBuilder.Connect(CBuilder.Pin(StateChanged, TEXT("ReturnValue")), CBuilder.Pin(BrChanged, TEXT("Condition")));
+
+		// 状态发生变化（切入或切出槽位 3）
+		CBuilder.StepX();
+		auto* BrToEq = CBuilder.AddBranch();
+		CBuilder.Connect(CBuilder.Pin(BrChanged, TEXT("then")), CBuilder.ExecIn(BrToEq));
+		CBuilder.Connect(CBuilder.Pin(NowEqTick, TEXT("ReturnValue")), CBuilder.Pin(BrToEq, TEXT("Condition")));
+		CBuilder.Connect(CBuilder.Pin(BrToEq, TEXT("then")), CBuilder.ExecIn(CBuilder.AddSelfCall(TEXT("HandleEquipped"))));
+		CBuilder.Connect(CBuilder.Pin(BrToEq, TEXT("else")), CBuilder.ExecIn(CBuilder.AddSelfCall(TEXT("HandleUnequipped"))));
+
+		// 状态未变但正在持枪：若 DRG 切枪动画/更新逻辑把我们的 FP_PortalGunMesh 误藏了，立刻自愈显示！
+		auto* BrHold = CBuilder.AddBranch();
+		CBuilder.Connect(CBuilder.Pin(BrChanged, TEXT("else")), CBuilder.ExecIn(BrHold));
+		CBuilder.Connect(CBuilder.Pin(GetPrevEq, TEXT("bGunEquipped")), CBuilder.Pin(BrHold, TEXT("Condition")));
+
+		auto* GetFPHold = CBuilder.AddGetSelfVar(TEXT("FP_PortalGunMesh"));
+		auto* IsFPVis = CBuilder.AddCall(USceneComponent::StaticClass(), TEXT("IsVisible"));
+		CBuilder.Connect(CBuilder.Pin(GetFPHold, TEXT("FP_PortalGunMesh")), CBuilder.Pin(IsFPVis, TEXT("self")));
+		auto* GetFPHid = CBuilder.AddGetExtVar(USceneComponent::StaticClass(), TEXT("bHiddenInGame"));
+		CBuilder.Connect(CBuilder.Pin(GetFPHold, TEXT("FP_PortalGunMesh")), CBuilder.Pin(GetFPHid, TEXT("self")));
+		auto* NotFPHid = CBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Not_PreBool"));
+		CBuilder.Connect(CBuilder.Pin(GetFPHid, TEXT("bHiddenInGame")), CBuilder.Pin(NotFPHid, TEXT("A")));
+		auto* FPShownOk = CBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("BooleanAND"));
+		CBuilder.Connect(CBuilder.Pin(IsFPVis, TEXT("ReturnValue")), CBuilder.Pin(FPShownOk, TEXT("A")));
+		CBuilder.Connect(CBuilder.Pin(NotFPHid, TEXT("ReturnValue")), CBuilder.Pin(FPShownOk, TEXT("B")));
+		auto* BrVisOk = CBuilder.AddBranch();
+		CBuilder.Connect(CBuilder.Pin(BrHold, TEXT("then")), CBuilder.ExecIn(BrVisOk));
+		CBuilder.Connect(CBuilder.Pin(FPShownOk, TEXT("ReturnValue")), CBuilder.Pin(BrVisOk, TEXT("Condition")));
+		// 若被 DRG 意外隐藏（else），立刻调用 HandleEquipped 恢复可见
+		CBuilder.Connect(CBuilder.Pin(BrVisOk, TEXT("else")), CBuilder.ExecIn(CBuilder.AddSelfCall(TEXT("HandleEquipped"))));
+
+		// 4. Multicast_OnPortalFired(bIsOrange, PortalLoc, PortalRot) -> 核心变色 + 射击音效 + 开门音效 + 开门粒子
 		CBuilder.SetPos(320, 460);
+		auto* FirePitch = CBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("SelectFloat"));
+		CBuilder.Pin(FirePitch, TEXT("A"))->DefaultValue = TEXT("1.16");
+		CBuilder.Pin(FirePitch, TEXT("B"))->DefaultValue = TEXT("0.92");
+		CBuilder.Connect(CBuilder.Pin(EvMulti, TEXT("bIsOrange")), CBuilder.Pin(FirePitch, TEXT("bPickA")));
+
+		auto* CharLocFire = CBuilder.AddCall(AActor::StaticClass(), TEXT("K2_GetActorLocation"));
+		CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("OwnerChar")), TEXT("OwnerChar")), CBuilder.Pin(CharLocFire, TEXT("self")));
+
+		auto* PlayShotSfx = CBuilder.AddCall(UGameplayStatics::StaticClass(), TEXT("PlaySoundAtLocation"));
+		CBuilder.LinkExec(EvMulti, PlayShotSfx);
+		CBuilder.Pin(PlayShotSfx, TEXT("Sound"))->DefaultObject = SfxFire;
+		CBuilder.Connect(CBuilder.Pin(CharLocFire, TEXT("ReturnValue")), CBuilder.Pin(PlayShotSfx, TEXT("Location")));
+		CBuilder.Pin(PlayShotSfx, TEXT("VolumeMultiplier"))->DefaultValue = TEXT("0.75");
+		CBuilder.Connect(CBuilder.Pin(FirePitch, TEXT("ReturnValue")), CBuilder.Pin(PlayShotSfx, TEXT("PitchMultiplier")));
+
+		CBuilder.StepX();
+		auto* PlayOpenSfx = CBuilder.AddCall(UGameplayStatics::StaticClass(), TEXT("PlaySoundAtLocation"));
+		CBuilder.LinkExec(PlayShotSfx, PlayOpenSfx);
+		CBuilder.Pin(PlayOpenSfx, TEXT("Sound"))->DefaultObject = SfxPortalOpen;
+		CBuilder.Connect(CBuilder.Pin(EvMulti, TEXT("PortalLoc")), CBuilder.Pin(PlayOpenSfx, TEXT("Location")));
+		CBuilder.Pin(PlayOpenSfx, TEXT("VolumeMultiplier"))->DefaultValue = TEXT("0.9");
+		CBuilder.Connect(CBuilder.Pin(FirePitch, TEXT("ReturnValue")), CBuilder.Pin(PlayOpenSfx, TEXT("PitchMultiplier")));
+
+		CBuilder.StepX();
+		auto* SpawnOpenVfx = CBuilder.AddCall(UGameplayStatics::StaticClass(), TEXT("SpawnEmitterAtLocation"));
+		CBuilder.LinkExec(PlayOpenSfx, SpawnOpenVfx);
+		CBuilder.Pin(SpawnOpenVfx, TEXT("EmitterTemplate"))->DefaultObject = VfxPortalOpen;
+		CBuilder.Connect(CBuilder.Pin(EvMulti, TEXT("PortalLoc")), CBuilder.Pin(SpawnOpenVfx, TEXT("Location")));
+		CBuilder.Connect(CBuilder.Pin(EvMulti, TEXT("PortalRot")), CBuilder.Pin(SpawnOpenVfx, TEXT("Rotation")));
+		CBuilder.Pin(SpawnOpenVfx, TEXT("Scale"))->DefaultValue = TEXT("1.35,1.35,1.35");
+		CBuilder.Pin(SpawnOpenVfx, TEXT("bAutoDestroy"))->DefaultValue = TEXT("true");
+
 		CBuilder.StepX();
 		auto* ValidMID = CBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
 		CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("CoreMID")), TEXT("CoreMID")), CBuilder.Pin(ValidMID, TEXT("Object")));
 		auto* BrMID = CBuilder.AddBranch();
-		CBuilder.LinkExec(EvMulti, BrMID);
+		CBuilder.LinkExec(SpawnOpenVfx, BrMID);
 		CBuilder.Connect(CBuilder.Pin(ValidMID, TEXT("ReturnValue")), CBuilder.Pin(BrMID, TEXT("Condition")));
 
 		CBuilder.StepX();
@@ -1430,10 +2057,8 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		CBuilder.Pin(SetCoreB, TEXT("ParameterName"))->DefaultValue = TEXT("CoreColor");
 		CBuilder.Pin(SetCoreB, TEXT("Value"))->DefaultValue = TEXT("(R=0.04,G=0.62,B=1.0,A=1.0)");
 
-		// Server_FirePortal(bool bIsOrange, FVector CamLoc, FVector CamForward)
+		// 5. Server_FirePortal(bIsOrange, CamLoc, CamForward)
 		CBuilder.SetPos(320, 820);
-
-		// 计算射线终点 End = CamLoc + CamForward * MaxFireRange
 		auto* MulRange = CBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Multiply_VectorFloat"));
 		CBuilder.Connect(CBuilder.Pin(EvSrvFire, TEXT("CamForward")), CBuilder.Pin(MulRange, TEXT("A")));
 		CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("MaxFireRange")), TEXT("MaxFireRange")), CBuilder.Pin(MulRange, TEXT("B")));
@@ -1442,7 +2067,6 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		CBuilder.Connect(CBuilder.Pin(MulRange, TEXT("ReturnValue")), CBuilder.Pin(AddEnd, TEXT("B")));
 
 		auto* IgnoreArr = CBuilder.AddMakeArray(4);
-
 		auto* Trace = CBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("LineTraceSingle"));
 		CBuilder.LinkExec(EvSrvFire, Trace);
 		CBuilder.Connect(CBuilder.Pin(EvSrvFire, TEXT("CamLoc")), CBuilder.Pin(Trace, TEXT("Start")));
@@ -1472,11 +2096,11 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		CBuilder.Connect(CBuilder.Pin(BrHit, TEXT("then")), CBuilder.ExecIn(CastPawn));
 		CBuilder.Connect(CBuilder.Pin(BrkHit, TEXT("HitActor")), CastPawn->GetCastSourcePin());
 
-		// 计算贴墙生成位姿：ImpactPoint + ImpactNormal * 2.5, MakeRotFromX(ImpactNormal)
+		// 贴墙生成位姿：ImpactPoint + ImpactNormal * 3.0, MakeRotFromX(ImpactNormal)
 		CBuilder.StepX();
 		auto* NormOff = CBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Multiply_VectorFloat"));
 		CBuilder.Connect(CBuilder.Pin(BrkHit, TEXT("ImpactNormal")), CBuilder.Pin(NormOff, TEXT("A")));
-		CBuilder.Pin(NormOff, TEXT("B"))->DefaultValue = TEXT("2.5");
+		CBuilder.Pin(NormOff, TEXT("B"))->DefaultValue = TEXT("3.0");
 		auto* SpawnLoc = CBuilder.AddCall(UKismetMathLibrary::StaticClass(), TEXT("Add_VectorVector"));
 		CBuilder.Connect(CBuilder.Pin(BrkHit, TEXT("ImpactPoint")), CBuilder.Pin(SpawnLoc, TEXT("A")));
 		CBuilder.Connect(CBuilder.Pin(NormOff, TEXT("ReturnValue")), CBuilder.Pin(SpawnLoc, TEXT("B")));
@@ -1486,7 +2110,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		CBuilder.Connect(CBuilder.Pin(SpawnLoc, TEXT("ReturnValue")), CBuilder.Pin(SpawnTf, TEXT("Location")));
 		CBuilder.Connect(CBuilder.Pin(SpawnRot, TEXT("ReturnValue")), CBuilder.Pin(SpawnTf, TEXT("Rotation")));
 
-		// 公共收尾：配对两扇门并广播核心变色
+		// 公共收尾：配对两扇门、刷新两侧透视材质并广播音效特效
 		CBuilder.SetPos(2920, 820);
 		{
 			CBuilder.StepX();
@@ -1513,17 +2137,32 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 			CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("OrangePortal")), TEXT("OrangePortal")), CBuilder.Pin(SetOLink, TEXT("self")));
 			CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("BluePortal")), TEXT("BluePortal")), CBuilder.Pin(SetOLink, TEXT("LinkedPortal")));
 
+			// 服务器端显式刷新两侧视觉（开启 UseRenderTarget = 1.0），客户端由 OnRep_LinkedPortal 自动同步
+			CBuilder.StepX();
+			auto* RefreshB = CBuilder.AddCall(BP_Portal->GeneratedClass, TEXT("ApplyPortalVisuals"));
+			CBuilder.LinkExec(SetOLink, RefreshB);
+			CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("BluePortal")), TEXT("BluePortal")), CBuilder.Pin(RefreshB, TEXT("self")));
+
+			CBuilder.StepX();
+			auto* RefreshO = CBuilder.AddCall(BP_Portal->GeneratedClass, TEXT("ApplyPortalVisuals"));
+			CBuilder.LinkExec(RefreshB, RefreshO);
+			CBuilder.Connect(CBuilder.Pin(CBuilder.AddGetSelfVar(TEXT("OrangePortal")), TEXT("OrangePortal")), CBuilder.Pin(RefreshO, TEXT("self")));
+
 			CBuilder.StepX();
 			auto* CallMulti1 = CBuilder.AddSelfCall(TEXT("Multicast_OnPortalFired"));
-			CBuilder.LinkExec(SetOLink, CallMulti1);
+			CBuilder.LinkExec(RefreshO, CallMulti1);
 			CBuilder.Connect(CBuilder.Pin(EvLinkAndNotify, TEXT("bIsOrange")), CBuilder.Pin(CallMulti1, TEXT("bIsOrange")));
+			CBuilder.Connect(CBuilder.Pin(EvLinkAndNotify, TEXT("PortalLoc")), CBuilder.Pin(CallMulti1, TEXT("PortalLoc")));
+			CBuilder.Connect(CBuilder.Pin(EvLinkAndNotify, TEXT("PortalRot")), CBuilder.Pin(CallMulti1, TEXT("PortalRot")));
 
 			auto* CallMulti2 = CBuilder.AddSelfCall(TEXT("Multicast_OnPortalFired"));
 			CBuilder.Connect(CBuilder.Pin(BrBoth, TEXT("else")), CBuilder.ExecIn(CallMulti2));
 			CBuilder.Connect(CBuilder.Pin(EvLinkAndNotify, TEXT("bIsOrange")), CBuilder.Pin(CallMulti2, TEXT("bIsOrange")));
+			CBuilder.Connect(CBuilder.Pin(EvLinkAndNotify, TEXT("PortalLoc")), CBuilder.Pin(CallMulti2, TEXT("PortalLoc")));
+			CBuilder.Connect(CBuilder.Pin(EvLinkAndNotify, TEXT("PortalRot")), CBuilder.Pin(CallMulti2, TEXT("PortalRot")));
 		}
 
-		// 分支：蓝门 vs 橙门（未命中 Pawn 时执行 CastPawn->GetInvalidCastPin()）
+		// 分支：蓝门 vs 橙门
 		CBuilder.SetPos(1400, 820);
 		auto* BrSide = CBuilder.AddBranch();
 		CBuilder.Connect(CastPawn->GetInvalidCastPin(), CBuilder.ExecIn(BrSide));
@@ -1552,8 +2191,10 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 			auto* NotifyMoved = CBuilder.AddSelfCall(TEXT("Internal_LinkAndNotify"));
 			CBuilder.LinkExec(MoveP, NotifyMoved);
 			CBuilder.Pin(NotifyMoved, TEXT("bIsOrange"))->DefaultValue = bOrangeSide ? TEXT("true") : TEXT("false");
+			CBuilder.Connect(CBuilder.Pin(SpawnLoc, TEXT("ReturnValue")), CBuilder.Pin(NotifyMoved, TEXT("PortalLoc")));
+			CBuilder.Connect(CBuilder.Pin(SpawnRot, TEXT("ReturnValue")), CBuilder.Pin(NotifyMoved, TEXT("PortalRot")));
 
-			// 不存在：Spawn BP_PortalActor 并复制配表参数
+			// 不存在：Spawn BP_PortalActor 并复制全部配表参数
 			CBuilder.SetPos(2020, BaseY + 120);
 			auto* SpawnP = CBuilder.AddSpawnActor(BP_Portal->GeneratedClass);
 			CBuilder.Connect(CBuilder.Pin(BrExists, TEXT("else")), CBuilder.ExecIn(SpawnP));
@@ -1565,7 +2206,10 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 			CBuilder.Pin(SetOrangeVar, TEXT("bIsOrange"))->DefaultValue = bOrangeSide ? TEXT("true") : TEXT("false");
 
 			UEdGraphPin* LastE = CBuilder.ExecOut(SetOrangeVar);
-			for (FName CfgField : {TEXT("PortalExitOffset"), TEXT("MomentumMultiplier"), TEXT("MinExitSpeed"), TEXT("MaxExitSpeed"), TEXT("TeleportCooldown")})
+			for (FName CfgField : {
+					TEXT("PortalExitOffset"), TEXT("MomentumMultiplier"), TEXT("MinExitSpeed"),
+					TEXT("MaxExitSpeed"), TEXT("TeleportCooldown"), TEXT("FallImmunityDuration"),
+					TEXT("PortalScale"), TEXT("EnableSceneCapture")})
 			{
 				auto* SetCfg = CBuilder.AddSetExtVar(BP_Portal->GeneratedClass, CfgField);
 				CBuilder.Connect(LastE, CBuilder.ExecIn(SetCfg));
@@ -1585,12 +2229,14 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 			auto* NotifyNew = CBuilder.AddSelfCall(TEXT("Internal_LinkAndNotify"));
 			CBuilder.LinkExec(SaveRef, NotifyNew);
 			CBuilder.Pin(NotifyNew, TEXT("bIsOrange"))->DefaultValue = bOrangeSide ? TEXT("true") : TEXT("false");
+			CBuilder.Connect(CBuilder.Pin(SpawnLoc, TEXT("ReturnValue")), CBuilder.Pin(NotifyNew, TEXT("PortalLoc")));
+			CBuilder.Connect(CBuilder.Pin(SpawnRot, TEXT("ReturnValue")), CBuilder.Pin(NotifyNew, TEXT("PortalRot")));
 		};
 
 		WirePlacePortalSide(CBuilder.Pin(BrSide, TEXT("then")), TEXT("OrangePortal"), true, 640);
 		WirePlacePortalSide(CBuilder.Pin(BrSide, TEXT("else")), TEXT("BluePortal"), false, 1120);
 
-		// Server_ClearPortals()
+		// 6. Server_ClearPortals()
 		CBuilder.SetPos(320, 1520);
 		auto WireDestroySide = [&](UEdGraphPin* InExec, FName VarName) -> UEdGraphPin*
 		{
@@ -1607,7 +2253,6 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 			CBuilder.LinkExec(Des, ClearRef);
 			return CBuilder.Pin(Br, TEXT("else"));
 		};
-		// 顺序清理：先拆蓝门，不论是否有效都进入独立 CustomEvent ClearOrange
 		{
 			auto* GetB = CBuilder.AddGetSelfVar(TEXT("BluePortal"));
 			auto* IsVB = CBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
@@ -1626,7 +2271,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 			WireDestroySide(CBuilder.ExecOut(EvClearOrange), TEXT("OrangePortal"));
 		}
 
-		// 输入监听：LeftMouseButton (蓝门), RightMouseButton (橙门), R (清除)
+		// 7. 输入监听：LeftMouseButton (蓝门), RightMouseButton (橙门), R (清除)
 		auto WireFireKey = [&](FKey Key, bool bOrangeSide, int32 KeyY)
 		{
 			CBuilder.SetPos(0, KeyY);
@@ -1695,7 +2340,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	}
 
 	// =========================================================================
-	// 6. 构建 BP_ArsenalManager
+	// 7. 构建 BP_ArsenalManager
 	// =========================================================================
 	UBlueprint* BP_Mgr = CreateCleanBlueprint(TEXT("/Game/CrossGameArsenal/Blueprints/BP_ArsenalManager"), TEXT("BP_ArsenalManager"), AActor::StaticClass());
 	if (!BP_Mgr)
@@ -1723,7 +2368,6 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(BP_Mgr);
 	FKismetEditorUtilities::CompileBlueprint(BP_Mgr, EBlueprintCompileOptions::SkipGarbageCollection);
 
-	// CustomEvent TryAttachToScout(APlayerCharacter* InChar)
 	{
 		MBuilder.SetPos(320, 0);
 		auto* IsV = MBuilder.AddCall(UKismetSystemLibrary::StaticClass(), TEXT("IsValid"));
@@ -1732,7 +2376,6 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		MBuilder.LinkExec(EvAttach, BrV);
 		MBuilder.Connect(MBuilder.Pin(IsV, TEXT("ReturnValue")), MBuilder.Pin(BrV, TEXT("Condition")));
 
-		// 查重 AttachedCharacters.Contains(InChar)
 		MBuilder.StepX();
 		auto* GetArr = MBuilder.AddGetSelfVar(TEXT("AttachedCharacters"));
 		auto* ArrContains = MBuilder.AddArrayCall(TEXT("Array_Contains"));
@@ -1743,7 +2386,6 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		MBuilder.Connect(MBuilder.Pin(BrV, TEXT("then")), MBuilder.ExecIn(BrDup));
 		MBuilder.Connect(MBuilder.Pin(ArrContains, TEXT("ReturnValue")), MBuilder.Pin(BrDup, TEXT("Condition")));
 
-		// 取 InventoryComponent -> GetItem(TraversalTool) -> CastTo GrapplingHookGun
 		MBuilder.StepX();
 		auto* GetInv = MBuilder.AddGetExtVar(ClsPlayerChar, TEXT("InventoryComponent"));
 		MBuilder.Connect(MBuilder.Pin(EvAttach, TEXT("InChar")), MBuilder.Pin(GetInv, TEXT("self")));
@@ -1755,7 +2397,6 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		MBuilder.Connect(MBuilder.Pin(BrDup, TEXT("else")), MBuilder.ExecIn(CastGrapple));
 		MBuilder.Connect(MBuilder.Pin(GetItem, TEXT("ReturnValue")), CastGrapple->GetCastSourcePin());
 
-		// 记录已挂载并 Spawn BP_PortalGunController（Owner = InChar）
 		MBuilder.StepX();
 		auto* ArrAdd = MBuilder.AddArrayCall(TEXT("Array_Add"));
 		MBuilder.Connect(CastGrapple->GetValidCastPin(), MBuilder.ExecIn(ArrAdd));
@@ -1787,7 +2428,6 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		MBuilder.LinkExec(SetGun, CallInit);
 		MBuilder.Connect(SpawnCtrl->GetResultPin(), MBuilder.Pin(CallInit, TEXT("self")));
 
-		// ScanForScouts（由 1.5s 定时器周期执行，兼容开局、延迟加载和联机中途加入）
 		MBuilder.SetPos(320, 420);
 		auto* GetAll = MBuilder.AddCall(UGameplayStatics::StaticClass(), TEXT("GetAllActorsOfClass"));
 		MBuilder.LinkExec(EvScan, GetAll);
@@ -1808,7 +2448,6 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		MBuilder.LinkExec(SetCached, ResetIdx);
 		MBuilder.LinkExec(ResetIdx, MBuilder.AddSelfCall(TEXT("Internal_ScanLoopStep")));
 
-		// LoopStep CustomEvent
 		MBuilder.SetPos(320, 740);
 		auto* GetCache = MBuilder.AddGetSelfVar(TEXT("CachedActors"));
 		auto* ArrLen = MBuilder.AddArrayCall(TEXT("Array_Length"));
@@ -1842,7 +2481,6 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 		MBuilder.Connect(MBuilder.Pin(AddOne, TEXT("ReturnValue")), MBuilder.Pin(IncIdx, TEXT("LoopIdx")));
 		MBuilder.LinkExec(IncIdx, MBuilder.AddSelfCall(TEXT("Internal_ScanLoopStep")));
 
-		// BeginPlay: HasAuthority -> K2_SetTimer(Self, "ScanForScouts", 1.5, true)
 		MBuilder.SetPos(0, -260);
 		auto* BeginPlay = MBuilder.AddEvent(AActor::StaticClass(), TEXT("ReceiveBeginPlay"));
 		MBuilder.StepX();
@@ -1866,7 +2504,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	}
 
 	// =========================================================================
-	// 7. 构建 InitCave（DRG 原生洞穴入口）
+	// 8. 构建 InitCave（DRG 原生洞穴入口）
 	// =========================================================================
 	UBlueprint* BP_InitCave = CreateCleanBlueprint(TEXT("/Game/CrossGameArsenal/InitCave"), TEXT("InitCave"), AActor::StaticClass());
 	if (!BP_InitCave)
@@ -1898,7 +2536,7 @@ bool UAwesomeBPGenLibrary::BuildScoutPortalGunMod(const FString& CsvFilePath)
 	}
 
 	UE_LOG(LogAwesomeBPGen, Log, TEXT("============================================================"));
-	UE_LOG(LogAwesomeBPGen, Log, TEXT("[SUCCESS] All Scout Portal Gun assets compiled and saved!"));
+	UE_LOG(LogAwesomeBPGen, Log, TEXT("[SUCCESS] All v0.2 Scout Portal Gun assets compiled and saved!"));
 	UE_LOG(LogAwesomeBPGen, Log, TEXT("============================================================"));
 	return true;
 }

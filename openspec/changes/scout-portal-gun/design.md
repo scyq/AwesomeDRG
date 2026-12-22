@@ -81,3 +81,10 @@
 - **[Risk] `AGrapplingHookGun` 右键在某些控制方案下可能绑定到镐子重击或取消动作** → **Mitigation**: 在 `BP_PortalGunComponent` 中将发射按键也做成可配置/独立 Action 或在持有传送门枪时消费 `RightMouseButton` 输入（`Consume Input = true`），进游戏实测时如与原版镐子冲突可立刻切到 `E` / `Q` 或 `RightMouseButton` 优先级。
 - **[Risk] DRG 洞穴采用可破坏体素地形（`ADeepCSGWorld`），玩家挖掉传送门背后岩壁后传送门可能悬空** → **Mitigation**: v0.1 保证悬空门仍可正常传送不崩溃，并支持按 `R` 键一键清除；v0.2 可加低频射线自检背后地形消失时自动关闭门。
 - **[Risk] UE 4.27 编辑器中打开蓝图时若后台同时跑 `UE4Editor-Cmd.exe` 写同一 `.uasset` 可能遇到文件锁** → **Mitigation**: `scripts/run-ue-python.ps1` 运行前检测 `UE4Editor.exe` 进程并提示保存/关闭编辑器，或提供直接从编辑器内部 `File -> Execute Python Script` 运行同一脚本的方式。
+
+## v0.2 增量架构更新（基于真机实测）
+
+- **全自动蓝图编译（`AwesomeBPGen`）**：引入 Editor-Only C++ 插件 `tools/AwesomeBPGen`（`"Type": "Editor"`，不进 `.pak`），全自动构建并编译 `ST_PortalGunConfig`（增量保留旧字段 GUID）、`DT_PortalGunConfig` 与全部 4 个运行时蓝图，实现零手连蓝图。
+- **武器朝向与切枪显隐修复**：实测 DRG `SK_Pistol_GrapplingGun_01` 枪口沿 `+Y`（`Muzzle` Socket `Yaw = +90°`），配表默认调整为 `FP_Rotation=(0,90,0)`、`FP_Offset=(0,-2,7)`、`FP_Scale=0.85` 并同步至 TP 网格；隐藏原版钩爪改用 `SetRenderInMainPass(false) + SetCastShadow(false)`，配合 `BP_PortalGunController::ReceiveTick` 的 O(1) `InventoryComponent->GetEquippedItem() == OwnerGun` 状态守护与可见性自愈，彻底消除切枪消失。
+- **零穿岩实时门内透视 + 零体积 SFX/VFX**：拆解 `FSD-WindowsNoEditor.pak` 确认 DRG 未启用 `r.AllowGlobalClipPlane`，因此将 `PortalCamera`（`USceneCaptureComponent2D`）安全前置在 `ExitLoc + ExitForward * 18 cm`（隐藏自身 Actor），同步三维视向与 `FOVAngle`，输出到 **16:9 `960×540`** `RT_PortalBlue`/`RT_PortalOrange`，由 `M_Portal_Surface` 的 `ScreenPosition(ViewportUV)` + 椭圆光晕无缝渲染；直接引用 DRG 原版 `FacilityDroneLaserFire_Power_Cue`、`FacilityRobotsSpawnInZap_Cue`、`Caretaker_Phasebomb_TeleportStart_Cue`、`P_ShieldDisruption` 与 `P_BeerEffect_WormHoleTeleport`（0 KB 打包成本）。
+- **大尺寸门与穿门缓冲保护**：`PortalScale = 1.75`（缩放 Y/Z 保持 X 厚度贴墙），`TriggerBox` 加厚至 `75×92×132`，`TeleportCooldown = 0.60s`，并在服务端授予 `FallImmunityDuration = 4.0s` 的 `HealthComponent->SetCanTakeDamage(false)` 穿门摔落保护（兼容跨门连跳续杯与 Sandbox Utilities 无敌，不覆盖外部无敌状态）。

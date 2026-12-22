@@ -40,7 +40,7 @@ openspec init --tools "antigravity,claude,codex,gemini,cursor"
 .\drg.ps1 logs                     # 实时查看游戏运行日志
 ```
 
-详细环境说明见 [docs/environment.md](./docs/environment.md)，数据驱动配表与日常迭代流程见 [docs/workflow.md](./docs/workflow.md)。
+详细环境说明见 [docs/environment.md](./docs/environment.md)，数据驱动配表与日常迭代流程见 [docs/workflow.md](./docs/workflow.md)，DRG 通用工程架构与实战避坑手册见 [docs/drg-modding-playbook.md](./docs/drg-modding-playbook.md)。
 
 ## Git & Git LFS 说明
 

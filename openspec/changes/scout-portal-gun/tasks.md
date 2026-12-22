@@ -20,5 +20,13 @@
 ## 4. 打包、进游戏实测与迭代验证
 
 - [x] 4.1 [Verify] 运行 `.\drg.ps1 test CrossGameArsenal -WithSandbox` 完成 Cook、`.pak` 打包（确认无误打包原版目录）与 `mintfixed` 注入并启动 DRG
-- [ ] 4.2 [Verify] 使用侦查兵进入单人 Sandbox 洞穴：按 `3` 验证低模传送门枪显示且原版钩爪不触发；测试左键蓝门、右键橙门、`R` 键清除、跳崖穿门动量弹射与防卡墙冷却
-- [ ] 4.3 [Verify] 微调 `portal_gun_config.csv`（持枪偏移/缩放、弹射倍率、冷却）后 Reimport 并复测，确认数据驱动迭代闭环通畅
+- [x] 4.2 [Verify] v0.1 进真 DRG 实测跑通（按 `3` 切枪、左/右键开蓝橙门、穿门动量弹射），并定位出 4 项 v0.2 优化项
+
+## 5. v0.2 体验升级与通用知识沉淀
+
+- [x] 5.1 [Code/AwesomeBPGen] 修复持枪横置（实测 `SK_Pistol_GrapplingGun_01` 前向为 `+Y`，对齐 `FP_Rotation=(0,90,0)`、`FP_Offset=(0,-2,7)`、`FP_Scale=0.85` 并同步至 TP 网格）与切枪消失（原版模型改用 `SetRenderInMainPass(false)` + `ReceiveTick` O(1) 状态守护与自愈）
+- [x] 5.2 [Code/AwesomeBPGen] 放大传送门尺寸（`PortalScale = 1.75`，触发盒加厚至 `75×92×132`）并抽离 `PortalScale`、`EnableSceneCapture`、`FallImmunityDuration` 至 `portal_gun_config.csv`
+- [x] 5.3 [Code/AwesomeBPGen] 实装实时门内透视渲染（16:9 `960×540` `RT_PortalBlue`/`RT_PortalOrange` + `ScreenPosition(ViewportUV)` + 边缘光晕融合 + 安全前置 `PortalCamera` 绕开 DRG 无 `r.AllowGlobalClipPlane` 限制）与零体积原版 SFX/VFX（射击/开门/传送音效 + 虫洞与护盾粒子）
+- [x] 5.4 [Code/AwesomeBPGen] 实装穿门后摔落/伤害缓冲保护（`FallImmunityDuration = 4.0s` + `TeleportCooldown = 0.60s`，跨门连跳自动续杯，绝不覆写 Sandbox 无敌，EndPlay 安全回收）
+- [x] 5.5 [Docs] 沉淀通用 DRG Mod 工程化经验至 `docs/drg-modding-playbook.md` 并在 `AGENTS.md` / `README.md` 建立索引
+- [ ] 5.6 [Verify] v0.2 真机进洞穴实测确认：枪模正向持握且多次切枪不消失、双门实时透视画面清晰无穿岩、音效与粒子触发、门尺寸舒适且高空穿门落地无摔死

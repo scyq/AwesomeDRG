@@ -103,61 +103,109 @@ def create_emissive_material(name: str, param_name: str, default_rgb, default_st
 
 
 def create_portal_surface_material(name: str):
-    """传送门内面材质：v0.1 显示动态蓝/橙发光能量面，v0.2 只需设 UseRenderTarget=1 即可切换实时透视。"""
+    """传送门内面材质（v0.2 实时门内透视 + 边缘光晕融合）：
+    - 未配对（UseRenderTarget=0）：显示蓝/橙发光能量面
+    - 已配对（UseRenderTarget=1）：通过 ScreenPosition(ViewportUV) 采样另一侧 PortalCamera 的 16:9 RenderTarget，
+      并在椭圆外缘叠加一圈柔和的蓝/橙能量过渡光晕，消除硬边缘接缝。
+    """
     path = f"{MAT_DIR}/{name}"
     if eal.does_asset_exist(path):
-        unreal.log(f"[SKIP] Surface Material exists: {path}")
-        return eal.load_asset(path)
+        mat = eal.load_asset(path)
+        mel.delete_all_material_expressions(mat)
+    else:
+        factory = unreal.MaterialFactoryNew()
+        mat = asset_tools.create_asset(name, MAT_DIR, unreal.Material, factory)
 
-    factory = unreal.MaterialFactoryNew()
-    mat = asset_tools.create_asset(name, MAT_DIR, unreal.Material, factory)
     mat.set_editor_property("two_sided", True)
     mat.set_editor_property("shading_model", unreal.MaterialShadingModel.MSM_UNLIT)
 
-    col_param = mel.create_material_expression(mat, unreal.MaterialExpressionVectorParameter, -680, -200)
+    # 基础能量色（未配对时与边缘光晕共用）
+    col_param = mel.create_material_expression(mat, unreal.MaterialExpressionVectorParameter, -1080, -320)
     col_param.set_editor_property("parameter_name", "PortalColor")
-    col_param.set_editor_property("default_value", unreal.LinearColor(0.04, 0.45, 1.0, 1.0))
+    col_param.set_editor_property("default_value", unreal.LinearColor(0.04, 0.58, 1.0, 1.0))
 
-    str_param = mel.create_material_expression(mat, unreal.MaterialExpressionScalarParameter, -680, -10)
+    str_param = mel.create_material_expression(mat, unreal.MaterialExpressionScalarParameter, -1080, -140)
     str_param.set_editor_property("parameter_name", "EmissiveStrength")
     str_param.set_editor_property("default_value", 4.5)
 
-    mul_node = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -420, -120)
-    mel.connect_material_expressions(col_param, "", mul_node, "A")
-    mel.connect_material_expressions(str_param, "", mul_node, "B")
+    solid_glow = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -780, -240)
+    mel.connect_material_expressions(col_param, "", solid_glow, "A")
+    mel.connect_material_expressions(str_param, "", solid_glow, "B")
 
-    tex_param = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSampleParameter2D, -680, 140)
+    # 实时透视采样：ScreenPosition(ViewportUV) -> TextureSampleParameter2D(PortalRenderTarget)
+    screen_pos = mel.create_material_expression(mat, unreal.MaterialExpressionScreenPosition, -1180, 120)
+    tex_param = mel.create_material_expression(mat, unreal.MaterialExpressionTextureSampleParameter2D, -880, 100)
     tex_param.set_editor_property("parameter_name", "PortalRenderTarget")
+    mel.connect_material_expressions(screen_pos, "ViewportUV", tex_param, "UVs")
 
-    alpha_param = mel.create_material_expression(mat, unreal.MaterialExpressionScalarParameter, -680, 360)
+    bright_param = mel.create_material_expression(mat, unreal.MaterialExpressionScalarParameter, -880, 340)
+    bright_param.set_editor_property("parameter_name", "RenderBrightness")
+    bright_param.set_editor_property("default_value", 1.15)
+
+    rt_lit = mel.create_material_expression(mat, unreal.MaterialExpressionMultiply, -600, 140)
+    mel.connect_material_expressions(tex_param, "RGB", rt_lit, "A")
+    mel.connect_material_expressions(bright_param, "", rt_lit, "B")
+
+    # 椭圆边缘柔和光晕（SM_PortalSurface_Disc 的 UV 中心为 (0.5, 0.5)，外缘半径 = 0.5）
+    uv_node = mel.create_material_expression(mat, unreal.MaterialExpressionTextureCoordinate, -1180, 480)
+    center_node = mel.create_material_expression(mat, unreal.MaterialExpressionConstant2Vector, -1180, 600)
+    center_node.set_editor_property("r", 0.5)
+    center_node.set_editor_property("g", 0.5)
+
+    dist_node = mel.create_material_expression(mat, unreal.MaterialExpressionDistance, -940, 520)
+    mel.connect_material_expressions(uv_node, "", dist_node, "A")
+    mel.connect_material_expressions(center_node, "", dist_node, "B")
+
+    sub_rim = mel.create_material_expression(mat, unreal.MaterialExpressionSubtract, -740, 520)
+    sub_rim.set_editor_property("const_b", 0.38)
+    mel.connect_material_expressions(dist_node, "", sub_rim, "A")
+
+    div_rim = mel.create_material_expression(mat, unreal.MaterialExpressionDivide, -560, 520)
+    div_rim.set_editor_property("const_b", 0.12)
+    mel.connect_material_expressions(sub_rim, "", div_rim, "A")
+
+    sat_rim = mel.create_material_expression(mat, unreal.MaterialExpressionSaturate, -380, 520)
+    mel.connect_material_expressions(div_rim, "", sat_rim, "Input")
+
+    # 将实时透视画面与外缘能量环柔和融合
+    rt_with_rim = mel.create_material_expression(mat, unreal.MaterialExpressionLinearInterpolate, -200, 220)
+    mel.connect_material_expressions(rt_lit, "", rt_with_rim, "A")
+    mel.connect_material_expressions(solid_glow, "", rt_with_rim, "B")
+    mel.connect_material_expressions(sat_rim, "", rt_with_rim, "Alpha")
+
+    # 总开关 UseRenderTarget：0 = 单门纯能量面，1 = 双门实时透视
+    alpha_param = mel.create_material_expression(mat, unreal.MaterialExpressionScalarParameter, -440, -20)
     alpha_param.set_editor_property("parameter_name", "UseRenderTarget")
     alpha_param.set_editor_property("default_value", 0.0)
 
-    lerp_node = mel.create_material_expression(mat, unreal.MaterialExpressionLinearInterpolate, -180, 40)
-    mel.connect_material_expressions(mul_node, "", lerp_node, "A")
-    mel.connect_material_expressions(tex_param, "", lerp_node, "B")
-    mel.connect_material_expressions(alpha_param, "", lerp_node, "Alpha")
+    final_lerp = mel.create_material_expression(mat, unreal.MaterialExpressionLinearInterpolate, 60, 40)
+    mel.connect_material_expressions(solid_glow, "", final_lerp, "A")
+    mel.connect_material_expressions(rt_with_rim, "", final_lerp, "B")
+    mel.connect_material_expressions(alpha_param, "", final_lerp, "Alpha")
 
-    mel.connect_material_property(lerp_node, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
+    mel.connect_material_property(final_lerp, "", unreal.MaterialProperty.MP_EMISSIVE_COLOR)
 
     mel.recompile_material(mat)
     eal.save_loaded_asset(mat)
-    unreal.log(f"[OK] Created Portal Surface Material: {path}")
+    unreal.log(f"[OK] Built v0.2 Portal Surface Material (ScreenPosition + Rim Glow): {path}")
     return mat
 
 
-def create_render_target(name: str, size: int = 512):
+def create_render_target(name: str, width: int = 960, height: int = 540):
+    """创建或更新 16:9 RenderTarget2D（与 16:9 屏幕比例一致，消除门内画面纵横比拉伸）。"""
     path = f"{MAT_DIR}/{name}"
     if eal.does_asset_exist(path):
-        unreal.log(f"[SKIP] RenderTarget exists: {path}")
-        return eal.load_asset(path)
+        rt = eal.load_asset(path)
+    else:
+        factory = unreal.TextureRenderTargetFactoryNew()
+        rt = asset_tools.create_asset(name, MAT_DIR, unreal.TextureRenderTarget2D, factory)
 
-    factory = unreal.TextureRenderTargetFactoryNew()
-    rt = asset_tools.create_asset(name, MAT_DIR, unreal.TextureRenderTarget2D, factory)
-    rt.set_editor_property("size_x", size)
-    rt.set_editor_property("size_y", size)
+    rt.set_editor_property("size_x", width)
+    rt.set_editor_property("size_y", height)
+    rt.set_editor_property("render_target_format", unreal.TextureRenderTargetFormat.RTF_RGBA8_SRGB)
+    rt.set_editor_property("clear_color", unreal.LinearColor(0.02, 0.05, 0.12, 1.0))
     eal.save_loaded_asset(rt)
-    unreal.log(f"[OK] Created RenderTarget2D: {path} ({size}x{size})")
+    unreal.log(f"[OK] Configured RenderTarget2D: {path} ({width}x{height} 16:9)")
     return rt
 
 
@@ -241,9 +289,9 @@ def main():
     m_orange = create_emissive_material("M_Portal_Orange", "PortalColor", (1.0, 0.36, 0.02), default_strength=12.0, two_sided=True)
     m_surface = create_portal_surface_material("M_Portal_Surface")
 
-    # 2. 创建 v0.2 RenderTarget 占位
-    create_render_target("RT_PortalBlue", 512)
-    create_render_target("RT_PortalOrange", 512)
+    # 2. 创建或更新 v0.2 16:9 RenderTarget（供实时门内透视渲染）
+    create_render_target("RT_PortalBlue", 960, 540)
+    create_render_target("RT_PortalOrange", 960, 540)
 
     # 3. 导入 3 个 Low-Poly 网格并绑定材质槽（已存在则跳过以免触发编辑器文件锁）
     if not eal.does_asset_exist(f"{MESH_DIR}/SM_PortalGun_LowPoly"):

@@ -22,7 +22,7 @@
 │       ├── data/             # 给 AI 与策划直接维护的 CSV / JSON 源表
 │       └── README.md         # Mod 说明、分类与入口
 ├── scripts/                  # 环境检查、Junction 挂载、Cook & 打包、一键测试脚本
-├── docs/                     # 环境手册（environment.md）与日常工作流手册（workflow.md）
+├── docs/                     # 环境手册（environment.md）、工作流手册（workflow.md）与实战经验手册（drg-modding-playbook.md）
 ├── openspec/                 # OpenSpec 规格驱动开发目录
 │   ├── config.yaml           # OpenSpec 项目上下文与制品规则
 │   ├── specs/                # 当前已落地的正式系统/Mod 规格（正本）
@@ -101,7 +101,7 @@
   - 独立工具：`.toolchain/FModel/`、`.toolchain/UAssetGUI/`、`.toolchain/repak/repak.exe`、`.toolchain/mintfixed/`
   - 定制版 UE 4.27 (`drg-s7`)：`D:\scyq\Game\UE_4.27_DRG\`（已注册对应 `FSD.uproject` GUID）
   - Season 7 社区 Modkit：`.workspace/Community-Modkit/`（内含 `Automation/Headers.hpp`、`Automation/AssetSnapshot.txt`、`Automation/FSD-27284476.usmap`，AI 调研 DRG 类/字段/资产路径时优先检索这些真实文件，避免凭空猜测）
-  - 环境检测与日常快捷指令：`.\drg.ps1 help`（集成 `check`、`new`/`link`、`editor`、`build`、`test`、`sandbox`、`logs`、`clean-game`），详细说明见 `docs/environment.md` 与 `docs/workflow.md`
+  - 环境检测与日常快捷指令：`.\drg.ps1 help`（集成 `check`、`new`/`link`、`editor`、`build`、`test`、`sandbox`、`logs`、`clean-game`），详细说明见 `docs/environment.md`、`docs/workflow.md` 与 `docs/drg-modding-playbook.md`（DRG Season 7 避坑与通用架构沉淀，开发新 Mod 前建议必读）
 - **语言规范**：交流、文档、OpenSpec 提案/设计/任务以及必要代码注释默认使用**简体中文**；UE 类名、文件路径、代码标识符与专有名词保留英文原文。
 - **提交信息风格**：推荐使用 Conventional Commits，例如：
   - `feat(mod-name): ...`
